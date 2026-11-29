@@ -1,0 +1,10 @@
+[package]
+name = "tidb-geo"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Deterministic, bit-identical geospatial kernels for TiDB and TiKV coprocessor pushdown"
+repository = "https://github.com/mjonss/tidb-geo"
+
+[dependencies]
+core-math = "1"

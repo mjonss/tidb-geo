@@ -1,0 +1,4 @@
+/rust/target/
+*.test
+.DS_Store
+/rust/Cargo.lock
