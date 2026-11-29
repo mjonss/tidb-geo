@@ -63,6 +63,16 @@ fn decode_hex(s: &str) -> Vec<u8> {
 }
 
 #[test]
+fn pinned_constants_match_formulas() {
+    let p = ellipsoid::Params::new(6378137.0, 298.257223563);
+    assert_eq!(p.a.to_bits(), ellipsoid::WGS84.a.to_bits());
+    assert_eq!(p.b.to_bits(), ellipsoid::WGS84.b.to_bits());
+    assert_eq!(p.f.to_bits(), ellipsoid::WGS84.f.to_bits());
+    let mr = sphere::mean_radius(ellipsoid::WGS84.a, ellipsoid::WGS84.b);
+    assert_eq!(mr.to_bits(), sphere::DEFAULT_RADIUS_WGS84.to_bits());
+}
+
+#[test]
 fn golden_geo_vectors_match_go_bit_for_bit() {
     let content = fs::read_to_string(testdata_path("golden_geo.tsv")).unwrap();
     let mut rows = 0;
@@ -72,23 +82,29 @@ fn golden_geo_vectors_match_go_bit_for_bit() {
             continue;
         }
         let cols: Vec<&str> = line.split('\t').collect();
-        assert_eq!(cols.len(), 8);
+        assert_eq!(cols.len(), 9);
         let label = cols[0];
         let lon1 = f64::from_bits(u64::from_str_radix(cols[1], 16).unwrap());
         let lat1 = f64::from_bits(u64::from_str_radix(cols[2], 16).unwrap());
         let lon2 = f64::from_bits(u64::from_str_radix(cols[3], 16).unwrap());
         let lat2 = f64::from_bits(u64::from_str_radix(cols[4], 16).unwrap());
-        let want_sph = u64::from_str_radix(cols[5], 16).unwrap();
-        let want_and = u64::from_str_radix(cols[6], 16).unwrap();
-        let want_az = u64::from_str_radix(cols[7], 16).unwrap();
+        let want_sph0 = u64::from_str_radix(cols[5], 16).unwrap();
+        let want_sph4 = u64::from_str_radix(cols[6], 16).unwrap();
+        let want_and = u64::from_str_radix(cols[7], 16).unwrap();
+        let want_az = u64::from_str_radix(cols[8], 16).unwrap();
 
-        let got_sph = canon_bits(sphere::distance_default_deg(lon1, lat1, lon2, lat2));
+        let got_sph0 = canon_bits(sphere::distance_srid0_default_deg(lon1, lat1, lon2, lat2));
+        let got_sph4 = canon_bits(sphere::distance_wgs84_deg(lon1, lat1, lon2, lat2));
         let got_and = canon_bits(ellipsoid::wgs84_distance_deg(lon1, lat1, lon2, lat2));
         let got_az = canon_bits(ellipsoid::azimuth_deg(lon1, lat1, lon2, lat2));
 
         assert_eq!(
-            got_sph, want_sph,
-            "{label} sphere mismatch: got {got_sph:016x}, want {want_sph:016x}"
+            got_sph0, want_sph0,
+            "{label} sphere_srid0 mismatch: got {got_sph0:016x}, want {want_sph0:016x}"
+        );
+        assert_eq!(
+            got_sph4, want_sph4,
+            "{label} sphere_wgs84 mismatch: got {got_sph4:016x}, want {want_sph4:016x}"
         );
         assert_eq!(
             got_and, want_and,
@@ -129,7 +145,11 @@ fn golden_wkb_vectors_match_go_byte_for_byte() {
 
         assert_eq!(&got_stored[..], &want_stored[..], "{label} stored mismatch");
         assert_eq!(&got_mysql[..], &want_mysql[..], "{label} mysql mismatch");
-        assert_eq!(&got_stored[1..], &got_mysql[..], "{label} stored[1..] != bare/mysql");
+        assert_eq!(
+            &got_stored[1..],
+            &got_mysql[..],
+            "{label} stored[1..] != bare/mysql"
+        );
         assert_eq!(&got_wkb[..], &want_wkb[..], "{label} wkb mismatch");
 
         let dp = wkb::decode_stored_point(&want_stored).unwrap();
@@ -137,8 +157,14 @@ fn golden_wkb_vectors_match_go_byte_for_byte() {
         assert_eq!(dp.x.to_bits(), x.to_bits());
         assert_eq!(dp.y.to_bits(), y.to_bits());
 
-        assert_eq!(&wkb::stored_to_mysql_point(&want_stored).unwrap()[..], &want_mysql[..]);
-        assert_eq!(&wkb::mysql_to_stored_point(&want_mysql).unwrap()[..], &want_stored[..]);
+        assert_eq!(
+            &wkb::stored_to_mysql_point(&want_stored).unwrap()[..],
+            &want_mysql[..]
+        );
+        assert_eq!(
+            &wkb::mysql_to_stored_point(&want_mysql).unwrap()[..],
+            &want_stored[..]
+        );
         rows += 1;
     }
     assert!(rows >= 4);
@@ -154,10 +180,14 @@ fn cross_language_100k_bit_hashes_match_go() {
             continue;
         }
         let cols: Vec<&str> = line.split('\t').collect();
-        want.insert(cols[0].to_string(), u64::from_str_radix(cols[1], 16).unwrap());
+        want.insert(
+            cols[0].to_string(),
+            u64::from_str_radix(cols[1], 16).unwrap(),
+        );
     }
 
-    let mut hs = Fnv1a64::new();
+    let mut hs0 = Fnv1a64::new();
+    let mut hs4 = Fnv1a64::new();
     let mut ha = Fnv1a64::new();
     let mut hz = Fnv1a64::new();
     let mut hw = Fnv1a64::new();
@@ -171,8 +201,11 @@ fn cross_language_100k_bit_hashes_match_go() {
         let lon2 = (rng.next_unit() * 2.0 - 1.0) * 180.0;
         let lat2 = (rng.next_unit() * 2.0 - 1.0) * 90.0;
 
-        let d_sph = sphere::distance_default_deg(lon1, lat1, lon2, lat2);
-        hs.write(&canon_bits(d_sph).to_le_bytes());
+        let d_sph0 = sphere::distance_srid0_default_deg(lon1, lat1, lon2, lat2);
+        hs0.write(&canon_bits(d_sph0).to_le_bytes());
+
+        let d_sph4 = sphere::distance_wgs84_deg(lon1, lat1, lon2, lat2);
+        hs4.write(&canon_bits(d_sph4).to_le_bytes());
 
         let d_and = ellipsoid::wgs84_distance_deg(lon1, lat1, lon2, lat2);
         ha.write(&canon_bits(d_and).to_le_bytes());
@@ -191,12 +224,20 @@ fn cross_language_100k_bit_hashes_match_go() {
         }
     }
 
-    let got_s = hs.finish();
+    let got_s0 = hs0.finish();
+    let got_s4 = hs4.finish();
     let got_a = ha.finish();
     let got_z = hz.finish();
     let got_w = hw.finish();
 
-    assert_eq!(got_s, want["sphere_100k"], "sphere_100k hash mismatch");
+    assert_eq!(
+        got_s0, want["sphere_srid0_100k"],
+        "sphere_srid0_100k hash mismatch"
+    );
+    assert_eq!(
+        got_s4, want["sphere_wgs84_100k"],
+        "sphere_wgs84_100k hash mismatch"
+    );
     assert_eq!(got_a, want["andoyer_100k"], "andoyer_100k hash mismatch");
     assert_eq!(got_z, want["azimuth_100k"], "azimuth_100k hash mismatch");
     assert_eq!(got_w, want["wkb_2k"], "wkb_2k hash mismatch");

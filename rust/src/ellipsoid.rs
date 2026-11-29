@@ -1,30 +1,48 @@
-//! Deterministic ellipsoidal distance (Andoyer's formula) and forward azimuth
-//! backed by CORE-MATH.
+//! Deterministic ellipsoidal distance (Boost.Geometry / MySQL Andoyer
+//! formulation) and spherical forward azimuth backed by CORE-MATH.
 
 /// Correctly rounded binary64 value of `pi`.
 pub const PI: f64 = f64::from_bits(0x4009_21fb_5444_2d18);
 /// Correctly rounded binary64 value of `2*pi`.
 pub const TWO_PI: f64 = f64::from_bits(0x4019_21fb_5444_2d18);
-/// Correctly rounded binary64 value of `pi / 180`.
-pub const DEG_TO_RAD: f64 = f64::from_bits(0x3f91_df46_a252_9d39);
+/// MySQL EPSG:4326 angular unit conversion factor
+/// (`UNIT["degree", 0.017453292519943278]`).
+pub const DEG_TO_RAD_4326: f64 = f64::from_bits(0x3f91_df46_a252_9d34);
 
-/// Oblate reference ellipsoid defined by semi-major axis `a` (meters) and
-/// flattening `f = 1 / inv_f`.
+/// Oblate reference ellipsoid defined by semi-major axis `a` (meters),
+/// semi-minor axis `b` (meters), and flattening `f = (a - b) / a` (matching
+/// Boost.Geometry's `formula::flattening`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Params {
     pub a: f64,
+    pub b: f64,
     pub f: f64,
 }
 
-/// WGS 84 reference ellipsoid (EPSG:4326): `a = 6378137.0 m`, `f = 1 / 298.257223563`.
+impl Params {
+    /// Constructs ellipsoid `Params` from semi-major axis `a` (meters) and
+    /// inverse flattening `inv_f` using Boost.Geometry / MySQL's exact formulas:
+    /// `b = a * (1 - 1/inv_f)` and `f = (a - b) / a`.
+    pub fn new(a: f64, inv_f: f64) -> Self {
+        let b = a * (1.0 - (1.0 / inv_f));
+        let f = (a - b) / a;
+        Self { a, b, f }
+    }
+}
+
+/// WGS 84 reference ellipsoid (EPSG:4326) with Boost.Geometry / MySQL's exact
+/// derived `b` and `f = (a - b) / a`:
+/// `a = 6378137.0 m`, `b = 6356752.314245179 m`, `f = 0.0033528106647475126`.
 pub const WGS84: Params = Params {
     a: f64::from_bits(0x4158_54a6_4000_0000),
-    f: f64::from_bits(0x3f6b_775a_84f3_e128),
+    b: f64::from_bits(0x4158_3fc4_141c_97d0),
+    f: f64::from_bits(0x3f6b_775a_84f3_e172),
 };
 
 /// Computes ellipsoidal surface distance in meters between `(lon1, lat1)` and
-/// `(lon2, lat2)` in radians using Andoyer's formula with unfused IEEE 754
-/// arithmetic and correctly rounded trig.
+/// `(lon2, lat2)` in radians using Boost.Geometry 1.77's `acos` Andoyer
+/// formulation (as used by MySQL `ST_Distance` on geographic SRS) with unfused
+/// IEEE 754 arithmetic and correctly rounded trig.
 pub fn andoyer_distance_rad(lon1: f64, lat1: f64, lon2: f64, lat2: f64, p: Params) -> f64 {
     if lon1.is_nan()
         || lat1.is_nan()
@@ -42,49 +60,70 @@ pub fn andoyer_distance_rad(lon1: f64, lat1: f64, lon2: f64, lat2: f64, p: Param
         return 0.0;
     }
 
-    let f_mid = (lat1 + lat2) * 0.5;
-    let g_half = (lat1 - lat2) * 0.5;
-    let l_half = (lon1 - lon2) * 0.5;
+    let d_lon = lon2 - lon1;
+    let cos_d_lon = crmath_core::cos(d_lon);
+    let (sin_lat1, cos_lat1) = crmath_core::sincos(lat1);
+    let (sin_lat2, cos_lat2) = crmath_core::sincos(lat2);
 
-    let (sin_f, cos_f) = core_math::sincos(f_mid);
-    let (sin_g, cos_g) = core_math::sincos(g_half);
-    let (sin_l, cos_l) = core_math::sincos(l_half);
-
-    let sin_g2 = sin_g * sin_g;
-    let cos_g2 = cos_g * cos_g;
-    let sin_f2 = sin_f * sin_f;
-    let cos_f2 = cos_f * cos_f;
-    let sin_l2 = sin_l * sin_l;
-    let cos_l2 = cos_l * cos_l;
-
-    let s = (sin_g2 * cos_l2) + (cos_f2 * sin_l2);
-    let c = (cos_g2 * cos_l2) + (sin_f2 * sin_l2);
-    if s == 0.0 {
-        return 0.0;
-    }
-    if c == 0.0 {
-        return PI * p.a;
+    let mut cos_d = (sin_lat1 * sin_lat2) + ((cos_lat1 * cos_lat2) * cos_d_lon);
+    if cos_d < -1.0 {
+        cos_d = -1.0;
+    } else if cos_d > 1.0 {
+        cos_d = 1.0;
     }
 
-    let omega = core_math::atan((s / c).sqrt());
-    if omega == 0.0 {
-        return 0.0;
-    }
-    let r = (s * c).sqrt() / omega;
-    let d = (2.0 * omega) * p.a;
-    let h1 = ((3.0 * r) - 1.0) / (2.0 * c);
-    let h2 = ((3.0 * r) + 1.0) / (2.0 * s);
-    let term1 = h1 * (sin_f2 * cos_g2);
-    let term2 = h2 * (cos_f2 * sin_g2);
-    let corr = 1.0 + (p.f * (term1 - term2));
-    let res = d * corr;
+    let d = crmath_core::acos(cos_d);
+    let sin_d = crmath_core::sin(d);
+
+    let k_diff = sin_lat1 - sin_lat2;
+    let k = k_diff * k_diff;
+    let l_sum = sin_lat1 + sin_lat2;
+    let l = l_sum * l_sum;
+    let three_sin_d = 3.0 * sin_d;
+
+    let one_minus_cos_d = 1.0 - cos_d;
+    let one_plus_cos_d = 1.0 + cos_d;
+
+    let h = if one_minus_cos_d != 0.0 {
+        (d + three_sin_d) / one_minus_cos_d
+    } else {
+        0.0
+    };
+    let g = if one_plus_cos_d != 0.0 {
+        (d - three_sin_d) / one_plus_cos_d
+    } else {
+        0.0
+    };
+
+    let dd = -(p.f / 4.0) * ((h * k) + (g * l));
+    let res = p.a * (d + dd);
     if res <= 0.0 {
         return 0.0;
     }
     res
 }
 
-/// Computes Andoyer ellipsoidal distance for degree coordinates `(longitude, latitude)`.
+/// Computes Andoyer ellipsoidal distance for geographic degree coordinates
+/// `(longitude, latitude)` using the specified angular unit factor `deg_to_rad`.
+pub fn andoyer_distance_unit_deg(
+    lon1_deg: f64,
+    lat1_deg: f64,
+    lon2_deg: f64,
+    lat2_deg: f64,
+    deg_to_rad: f64,
+    p: Params,
+) -> f64 {
+    andoyer_distance_rad(
+        lon1_deg * deg_to_rad,
+        lat1_deg * deg_to_rad,
+        lon2_deg * deg_to_rad,
+        lat2_deg * deg_to_rad,
+        p,
+    )
+}
+
+/// Computes Andoyer ellipsoidal distance for degree coordinates `(longitude, latitude)`
+/// using MySQL's EPSG:4326 angular unit (`DEG_TO_RAD_4326`).
 pub fn andoyer_distance_deg(
     lon1_deg: f64,
     lat1_deg: f64,
@@ -92,21 +131,16 @@ pub fn andoyer_distance_deg(
     lat2_deg: f64,
     p: Params,
 ) -> f64 {
-    andoyer_distance_rad(
-        lon1_deg * DEG_TO_RAD,
-        lat1_deg * DEG_TO_RAD,
-        lon2_deg * DEG_TO_RAD,
-        lat2_deg * DEG_TO_RAD,
-        p,
-    )
+    andoyer_distance_unit_deg(lon1_deg, lat1_deg, lon2_deg, lat2_deg, DEG_TO_RAD_4326, p)
 }
 
-/// Computes Andoyer distance on WGS 84 for degree coordinates `(longitude, latitude)`.
+/// Computes Andoyer distance on WGS 84 for degree coordinates `(longitude, latitude)`
+/// using MySQL's EPSG:4326 degree unit.
 pub fn wgs84_distance_deg(lon1_deg: f64, lat1_deg: f64, lon2_deg: f64, lat2_deg: f64) -> f64 {
     andoyer_distance_deg(lon1_deg, lat1_deg, lon2_deg, lat2_deg, WGS84)
 }
 
-/// Computes the initial forward azimuth in radians in `[0, 2*pi)` from
+/// Computes the initial spherical forward azimuth in radians in `[0, 2*pi)` from
 /// `(lon1, lat1)` to `(lon2, lat2)` (in radians), measured clockwise from north.
 pub fn azimuth_rad(lon1: f64, lat1: f64, lon2: f64, lat2: f64) -> f64 {
     if lon1.is_nan() || lat1.is_nan() || lon2.is_nan() || lat2.is_nan() {
@@ -116,16 +150,16 @@ pub fn azimuth_rad(lon1: f64, lat1: f64, lon2: f64, lat2: f64) -> f64 {
         return f64::NAN;
     }
     let d_lon = lon2 - lon1;
-    let (sin_d_lon, cos_d_lon) = core_math::sincos(d_lon);
-    let (sin_lat1, cos_lat1) = core_math::sincos(lat1);
-    let (sin_lat2, cos_lat2) = core_math::sincos(lat2);
+    let (sin_d_lon, cos_d_lon) = crmath_core::sincos(d_lon);
+    let (sin_lat1, cos_lat1) = crmath_core::sincos(lat1);
+    let (sin_lat2, cos_lat2) = crmath_core::sincos(lat2);
 
     let y = sin_d_lon * cos_lat2;
     let x = (cos_lat1 * sin_lat2) - ((sin_lat1 * cos_lat2) * cos_d_lon);
     if x == 0.0 && y == 0.0 {
         return f64::NAN;
     }
-    let mut az = core_math::atan2(y, x);
+    let mut az = crmath_core::atan2(y, x);
     if az < 0.0 {
         az += TWO_PI;
         if az >= TWO_PI {
@@ -138,12 +172,13 @@ pub fn azimuth_rad(lon1: f64, lat1: f64, lon2: f64, lat2: f64) -> f64 {
     az
 }
 
-/// Computes initial forward azimuth in radians in `[0, 2*pi)` for degree coordinates.
+/// Computes initial spherical forward azimuth in radians in `[0, 2*pi)` for
+/// degree coordinates using MySQL's EPSG:4326 angular unit (`DEG_TO_RAD_4326`).
 pub fn azimuth_deg(lon1_deg: f64, lat1_deg: f64, lon2_deg: f64, lat2_deg: f64) -> f64 {
     azimuth_rad(
-        lon1_deg * DEG_TO_RAD,
-        lat1_deg * DEG_TO_RAD,
-        lon2_deg * DEG_TO_RAD,
-        lat2_deg * DEG_TO_RAD,
+        lon1_deg * DEG_TO_RAD_4326,
+        lat1_deg * DEG_TO_RAD_4326,
+        lon2_deg * DEG_TO_RAD_4326,
+        lat2_deg * DEG_TO_RAD_4326,
     )
 }

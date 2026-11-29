@@ -1,6 +1,7 @@
 // Package ellipsoid implements deterministic, bit-identical ellipsoidal
-// distance (Andoyer's formula) and forward azimuth kernels backed by correctly
-// rounded math (crmath) and unfused IEEE 754 binary64 arithmetic.
+// distance (Boost.Geometry / MySQL Andoyer formulation) and spherical forward
+// azimuth kernels backed by correctly rounded math (crmath) and unfused
+// IEEE 754 binary64 arithmetic.
 package ellipsoid
 
 import (
@@ -14,26 +15,41 @@ const (
 	Pi float64 = 0x1.921fb54442d18p+1
 	// TwoPi is the correctly rounded binary64 value of 2*pi.
 	TwoPi float64 = 0x1.921fb54442d18p+2
-	// DegToRad is the correctly rounded binary64 value of pi / 180.
-	DegToRad float64 = 0x1.1df46a2529d39p-6
+	// DegToRad4326 is MySQL's EPSG:4326 angular unit conversion factor
+	// (UNIT["degree", 0.017453292519943278]).
+	DegToRad4326 float64 = 0x1.1df46a2529d34p-6
 )
 
-// Params defines an oblate reference ellipsoid by semi-major axis A (meters)
-// and flattening F = 1 / InvF.
+// Params defines an oblate reference ellipsoid by semi-major axis A (meters),
+// semi-minor axis B (meters), and flattening F = (A - B) / A (matching
+// Boost.Geometry's formula::flattening).
 type Params struct {
 	A float64
+	B float64
 	F float64
 }
 
-// WGS84 is the WGS 84 reference ellipsoid (EPSG:4326):
-// semi-major axis A = 6378137.0 m, flattening F = 1 / 298.257223563.
+// NewParams constructs ellipsoid Params from semi-major axis a (meters) and
+// inverse flattening invF using Boost.Geometry / MySQL's exact formulas:
+// b = a * (1 - 1/invF) and f = (a - b) / a.
+func NewParams(a, invF float64) Params {
+	b := float64(a * (1.0 - 1.0/invF))
+	f := (a - b) / a
+	return Params{A: a, B: b, F: f}
+}
+
+// WGS84 is the WGS 84 reference ellipsoid (EPSG:4326) with Boost.Geometry /
+// MySQL's exact derived B and F = (A - B) / A:
+// A = 6378137.0 m, B = 6356752.314245179 m, F = 0.0033528106647475126.
 var WGS84 = Params{
 	A: 0x1.854a640000000p+22, // 6378137.0
-	F: 0x1.b775a84f3e128p-9,  // 1.0 / 298.257223563
+	B: 0x1.83fc4141c97d0p+22, // 6378137.0 * (1.0 - 1.0/298.257223563)
+	F: 0x1.b775a84f3e172p-9,  // (A - B) / A
 }
 
 // AndoyerDistanceRad computes the ellipsoidal surface distance in meters
-// between (lon1, lat1) and (lon2, lat2) in radians using Andoyer's formula
+// between (lon1, lat1) and (lon2, lat2) in radians using Boost.Geometry 1.77's
+// acos Andoyer formulation (as used by MySQL ST_Distance on geographic SRS)
 // with unfused IEEE 754 arithmetic and correctly rounded trig.
 func AndoyerDistanceRad(lon1, lat1, lon2, lat2 float64, p Params) float64 {
 	if math.IsNaN(lon1) || math.IsNaN(lat1) || math.IsNaN(lon2) || math.IsNaN(lat2) ||
@@ -47,69 +63,75 @@ func AndoyerDistanceRad(lon1, lat1, lon2, lat2 float64, p Params) float64 {
 		return 0.0
 	}
 
-	fMid := float64(float64(lat1+lat2) * 0.5)
-	gHalf := float64(float64(lat1-lat2) * 0.5)
-	lHalf := float64(float64(lon1-lon2) * 0.5)
+	dLon := lon2 - lon1
+	cosDLon := crmath.Cos(dLon)
+	sinLat1, cosLat1 := crmath.Sincos(lat1)
+	sinLat2, cosLat2 := crmath.Sincos(lat2)
 
-	sinF, cosF := crmath.Sincos(fMid)
-	sinG, cosG := crmath.Sincos(gHalf)
-	sinL, cosL := crmath.Sincos(lHalf)
-
-	sinG2 := float64(sinG * sinG)
-	cosG2 := float64(cosG * cosG)
-	sinF2 := float64(sinF * sinF)
-	cosF2 := float64(cosF * cosF)
-	sinL2 := float64(sinL * sinL)
-	cosL2 := float64(cosL * cosL)
-
-	s := float64(sinG2*cosL2) + float64(cosF2*sinL2)
-	c := float64(cosG2*cosL2) + float64(sinF2*sinL2)
-	if s == 0.0 {
-		return 0.0
-	}
-	if c == 0.0 {
-		return float64(Pi * p.A)
+	cosD := float64(sinLat1*sinLat2) + float64(float64(cosLat1*cosLat2)*cosDLon)
+	if cosD < -1.0 {
+		cosD = -1.0
+	} else if cosD > 1.0 {
+		cosD = 1.0
 	}
 
-	omega := crmath.Atan(math.Sqrt(s / c))
-	if omega == 0.0 {
-		return 0.0
+	d := crmath.Acos(cosD)
+	sinD := crmath.Sin(d)
+
+	kDiff := sinLat1 - sinLat2
+	k := float64(kDiff * kDiff)
+	lSum := sinLat1 + sinLat2
+	l := float64(lSum * lSum)
+	threeSinD := float64(3.0 * sinD)
+
+	oneMinusCosD := 1.0 - cosD
+	onePlusCosD := 1.0 + cosD
+
+	var h, g float64
+	if oneMinusCosD != 0.0 {
+		h = (d + threeSinD) / oneMinusCosD
 	}
-	r := math.Sqrt(float64(s*c)) / omega
-	d := float64(float64(2.0*omega) * p.A)
-	h1 := float64(float64(3.0*r)-1.0) / float64(2.0*c)
-	h2 := float64(float64(3.0*r)+1.0) / float64(2.0*s)
-	term1 := float64(h1 * float64(sinF2*cosG2))
-	term2 := float64(h2 * float64(cosF2*sinG2))
-	corr := 1.0 + float64(p.F*float64(term1-term2))
-	res := float64(d * corr)
+	if onePlusCosD != 0.0 {
+		g = (d - threeSinD) / onePlusCosD
+	}
+
+	dd := float64(-(p.F / 4.0) * (float64(h*k) + float64(g*l)))
+	res := float64(p.A * (d + dd))
 	if res <= 0.0 {
 		return 0.0
 	}
 	return res
 }
 
-// AndoyerDistanceDeg computes Andoyer ellipsoidal distance for coordinates in
-// degrees (longitude, latitude).
-func AndoyerDistanceDeg(lon1Deg, lat1Deg, lon2Deg, lat2Deg float64, p Params) float64 {
+// AndoyerDistanceUnitDeg computes Andoyer ellipsoidal distance for geographic
+// degree coordinates (longitude, latitude) using the specified angular unit
+// conversion factor degToRad.
+func AndoyerDistanceUnitDeg(lon1Deg, lat1Deg, lon2Deg, lat2Deg, degToRad float64, p Params) float64 {
 	return AndoyerDistanceRad(
-		float64(lon1Deg*DegToRad),
-		float64(lat1Deg*DegToRad),
-		float64(lon2Deg*DegToRad),
-		float64(lat2Deg*DegToRad),
+		float64(lon1Deg*degToRad),
+		float64(lat1Deg*degToRad),
+		float64(lon2Deg*degToRad),
+		float64(lat2Deg*degToRad),
 		p,
 	)
 }
 
+// AndoyerDistanceDeg computes Andoyer ellipsoidal distance for degree
+// coordinates (longitude, latitude) using MySQL's EPSG:4326 angular unit
+// (DegToRad4326).
+func AndoyerDistanceDeg(lon1Deg, lat1Deg, lon2Deg, lat2Deg float64, p Params) float64 {
+	return AndoyerDistanceUnitDeg(lon1Deg, lat1Deg, lon2Deg, lat2Deg, DegToRad4326, p)
+}
+
 // WGS84DistanceDeg computes Andoyer distance on the WGS 84 ellipsoid for
-// degree coordinates (longitude, latitude).
+// degree coordinates (longitude, latitude) using MySQL's EPSG:4326 degree unit.
 func WGS84DistanceDeg(lon1Deg, lat1Deg, lon2Deg, lat2Deg float64) float64 {
 	return AndoyerDistanceDeg(lon1Deg, lat1Deg, lon2Deg, lat2Deg, WGS84)
 }
 
-// AzimuthRad computes the initial forward azimuth in radians in [0, 2*pi) from
-// (lon1, lat1) to (lon2, lat2) (all in radians), measured clockwise from north.
-// Returns NaN for identical points or NaN inputs.
+// AzimuthRad computes the initial spherical forward azimuth in radians in
+// [0, 2*pi) from (lon1, lat1) to (lon2, lat2) (all in radians), measured
+// clockwise from north. Returns NaN for identical points or NaN inputs.
 func AzimuthRad(lon1, lat1, lon2, lat2 float64) float64 {
 	if math.IsNaN(lon1) || math.IsNaN(lat1) || math.IsNaN(lon2) || math.IsNaN(lat2) {
 		return math.NaN()
@@ -140,13 +162,14 @@ func AzimuthRad(lon1, lat1, lon2, lat2 float64) float64 {
 	return az
 }
 
-// AzimuthDeg computes the initial forward azimuth in radians in [0, 2*pi) for
-// degree coordinates (longitude, latitude).
+// AzimuthDeg computes the initial spherical forward azimuth in radians in
+// [0, 2*pi) for degree coordinates (longitude, latitude) using MySQL's
+// EPSG:4326 angular unit (DegToRad4326).
 func AzimuthDeg(lon1Deg, lat1Deg, lon2Deg, lat2Deg float64) float64 {
 	return AzimuthRad(
-		float64(lon1Deg*DegToRad),
-		float64(lat1Deg*DegToRad),
-		float64(lon2Deg*DegToRad),
-		float64(lat2Deg*DegToRad),
+		float64(lon1Deg*DegToRad4326),
+		float64(lat1Deg*DegToRad4326),
+		float64(lon2Deg*DegToRad4326),
+		float64(lat2Deg*DegToRad4326),
 	)
 }

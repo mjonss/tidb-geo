@@ -44,11 +44,13 @@ func canonBits(x float64) uint64 {
 	return math.Float64bits(x)
 }
 
-// computeCrossLangHash evaluates 100,000 deterministic WGS84 coordinate pairs
-// across sphere.DistanceDefaultDeg, ellipsoid.WGS84DistanceDeg, ellipsoid.AzimuthDeg,
-// and wkb stored/MySQL round-trips. Both Go and Rust must produce identical hashes.
-func computeCrossLangHash() (hSphere, hAndoyer, hAzimuth, hWKB uint64) {
-	hs := fnv.New64a()
+// computeCrossLangHash evaluates 100,000 deterministic coordinate pairs across
+// sphere SRID 0, sphere WGS84 (SRID 4326), Boost Andoyer WGS84, spherical
+// azimuth, and WKB stored/MySQL round-trips. Both Go and Rust must produce
+// identical hashes.
+func computeCrossLangHash() (hSph0, hSph4326, hAndoyer, hAzimuth, hWKB uint64) {
+	hs0 := fnv.New64a()
+	hs4 := fnv.New64a()
 	ha := fnv.New64a()
 	hz := fnv.New64a()
 	hw := fnv.New64a()
@@ -63,9 +65,13 @@ func computeCrossLangHash() (hSphere, hAndoyer, hAzimuth, hWKB uint64) {
 		lon2 := (rng.nextUnit()*2.0 - 1.0) * 180.0
 		lat2 := (rng.nextUnit()*2.0 - 1.0) * 90.0
 
-		dSph := sphere.DistanceDefaultDeg(lon1, lat1, lon2, lat2)
-		binary.LittleEndian.PutUint64(b8[:], canonBits(dSph))
-		hs.Write(b8[:])
+		dSph0 := sphere.DistanceSRID0DefaultDeg(lon1, lat1, lon2, lat2)
+		binary.LittleEndian.PutUint64(b8[:], canonBits(dSph0))
+		hs0.Write(b8[:])
+
+		dSph4 := sphere.DistanceWGS84Deg(lon1, lat1, lon2, lat2)
+		binary.LittleEndian.PutUint64(b8[:], canonBits(dSph4))
+		hs4.Write(b8[:])
 
 		dAnd := ellipsoid.WGS84DistanceDeg(lon1, lat1, lon2, lat2)
 		binary.LittleEndian.PutUint64(b8[:], canonBits(dAnd))
@@ -83,7 +89,7 @@ func computeCrossLangHash() (hSphere, hAndoyer, hAzimuth, hWKB uint64) {
 			hw.Write(st)
 		}
 	}
-	return hs.Sum64(), ha.Sum64(), hz.Sum64(), hw.Sum64()
+	return hs0.Sum64(), hs4.Sum64(), ha.Sum64(), hz.Sum64(), hw.Sum64()
 }
 
 type geoCase struct {
@@ -102,6 +108,7 @@ var curatedGeoCases = []geoCase{
 	{"dateline_cross", 179.9999, 10.0, -179.9999, 10.0},
 	{"antipodal_equator", 0.0, 0.0, 180.0, 0.0},
 	{"antipodal_poles", 0.0, 90.0, 0.0, -90.0},
+	{"near_antipodal", 0.0, 45.0, 180.0, -44.999999},
 	{"near_north_pole", 10.0, 89.9999, -170.0, 89.9999},
 	{"tiny_sep_1e-9", 18.0, 59.0, 18.0 + 1e-9, 59.0 + 1e-9},
 	{"tiny_sep_1e-13", 18.0, 59.0, 18.0 + 1e-13, 59.0},
@@ -110,6 +117,23 @@ var curatedGeoCases = []geoCase{
 	{"due_east_eq", 10.0, 0.0, 20.0, 0.0},
 	{"due_west_eq", 20.0, 0.0, 10.0, 0.0},
 	{"neg_zero_coords", math.Copysign(0, -1), math.Copysign(0, -1), 0.0, 0.0},
+}
+
+func TestPinnedConstants(t *testing.T) {
+	p := ellipsoid.NewParams(6378137.0, 298.257223563)
+	if math.Float64bits(p.A) != math.Float64bits(ellipsoid.WGS84.A) {
+		t.Fatalf("WGS84.A mismatch: got %016x, want %016x", math.Float64bits(p.A), math.Float64bits(ellipsoid.WGS84.A))
+	}
+	if math.Float64bits(p.B) != math.Float64bits(ellipsoid.WGS84.B) {
+		t.Fatalf("WGS84.B mismatch: got %016x, want %016x", math.Float64bits(p.B), math.Float64bits(ellipsoid.WGS84.B))
+	}
+	if math.Float64bits(p.F) != math.Float64bits(ellipsoid.WGS84.F) {
+		t.Fatalf("WGS84.F mismatch: got %016x, want %016x", math.Float64bits(p.F), math.Float64bits(ellipsoid.WGS84.F))
+	}
+	mr := sphere.MeanRadius(ellipsoid.WGS84.A, ellipsoid.WGS84.B)
+	if math.Float64bits(mr) != math.Float64bits(sphere.DefaultRadiusWGS84) {
+		t.Fatalf("DefaultRadiusWGS84 mismatch: got %016x, want %016x", math.Float64bits(mr), math.Float64bits(sphere.DefaultRadiusWGS84))
+	}
 }
 
 func TestGoldenGeoAndCrossLangHash(t *testing.T) {
@@ -122,24 +146,25 @@ func TestGoldenGeoAndCrossLangHash(t *testing.T) {
 			t.Fatal(err)
 		}
 		var sb strings.Builder
-		sb.WriteString("# label\tlon1_bits\tlat1_bits\tlon2_bits\tlat2_bits\tsphere_bits\tandoyer_bits\tazimuth_bits\n")
+		sb.WriteString("# label\tlon1_bits\tlat1_bits\tlon2_bits\tlat2_bits\tsphere_srid0_bits\tsphere_wgs84_bits\tandoyer_bits\tazimuth_bits\n")
 		for _, tc := range curatedGeoCases {
-			ds := sphere.DistanceDefaultDeg(tc.lon1, tc.lat1, tc.lon2, tc.lat2)
+			ds0 := sphere.DistanceSRID0DefaultDeg(tc.lon1, tc.lat1, tc.lon2, tc.lat2)
+			ds4 := sphere.DistanceWGS84Deg(tc.lon1, tc.lat1, tc.lon2, tc.lat2)
 			da := ellipsoid.WGS84DistanceDeg(tc.lon1, tc.lat1, tc.lon2, tc.lat2)
 			az := ellipsoid.AzimuthDeg(tc.lon1, tc.lat1, tc.lon2, tc.lat2)
-			fmt.Fprintf(&sb, "%s\t%016x\t%016x\t%016x\t%016x\t%016x\t%016x\t%016x\n",
+			fmt.Fprintf(&sb, "%s\t%016x\t%016x\t%016x\t%016x\t%016x\t%016x\t%016x\t%016x\n",
 				tc.label,
 				math.Float64bits(tc.lon1), math.Float64bits(tc.lat1),
 				math.Float64bits(tc.lon2), math.Float64bits(tc.lat2),
-				canonBits(ds), canonBits(da), canonBits(az))
+				canonBits(ds0), canonBits(ds4), canonBits(da), canonBits(az))
 		}
 		if err := os.WriteFile(geoPath, []byte(sb.String()), 0o644); err != nil {
 			t.Fatal(err)
 		}
 
-		hs, ha, hz, hw := computeCrossLangHash()
-		hContent := fmt.Sprintf("# name\tfnv1a_64_hex\nsphere_100k\t%016x\nandoyer_100k\t%016x\nazimuth_100k\t%016x\nwkb_2k\t%016x\n",
-			hs, ha, hz, hw)
+		hs0, hs4, ha, hz, hw := computeCrossLangHash()
+		hContent := fmt.Sprintf("# name\tfnv1a_64_hex\nsphere_srid0_100k\t%016x\nsphere_wgs84_100k\t%016x\nandoyer_100k\t%016x\nazimuth_100k\t%016x\nwkb_2k\t%016x\n",
+			hs0, hs4, ha, hz, hw)
 		if err := os.WriteFile(hashPath, []byte(hContent), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -166,7 +191,7 @@ func TestGoldenGeoAndCrossLangHash(t *testing.T) {
 		if err := os.WriteFile(wkbPath, []byte(wb.String()), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		t.Logf("updated golden files: sphere=%016x andoyer=%016x azimuth=%016x wkb=%016x", hs, ha, hz, hw)
+		t.Logf("updated golden files: sph0=%016x sph4326=%016x andoyer=%016x azimuth=%016x wkb=%016x", hs0, hs4, ha, hz, hw)
 	}
 
 	// Verify golden_geo.tsv
@@ -182,7 +207,7 @@ func TestGoldenGeoAndCrossLangHash(t *testing.T) {
 			continue
 		}
 		cols := strings.Split(line, "\t")
-		if len(cols) != 8 {
+		if len(cols) != 9 {
 			t.Fatalf("bad row: %q", line)
 		}
 		parseHex := func(s string) uint64 {
@@ -196,16 +221,21 @@ func TestGoldenGeoAndCrossLangHash(t *testing.T) {
 		lat1 := math.Float64frombits(parseHex(cols[2]))
 		lon2 := math.Float64frombits(parseHex(cols[3]))
 		lat2 := math.Float64frombits(parseHex(cols[4]))
-		wantSph := parseHex(cols[5])
-		wantAnd := parseHex(cols[6])
-		wantAz := parseHex(cols[7])
+		wantSph0 := parseHex(cols[5])
+		wantSph4 := parseHex(cols[6])
+		wantAnd := parseHex(cols[7])
+		wantAz := parseHex(cols[8])
 
-		gotSph := canonBits(sphere.DistanceDefaultDeg(lon1, lat1, lon2, lat2))
+		gotSph0 := canonBits(sphere.DistanceSRID0DefaultDeg(lon1, lat1, lon2, lat2))
+		gotSph4 := canonBits(sphere.DistanceWGS84Deg(lon1, lat1, lon2, lat2))
 		gotAnd := canonBits(ellipsoid.WGS84DistanceDeg(lon1, lat1, lon2, lat2))
 		gotAz := canonBits(ellipsoid.AzimuthDeg(lon1, lat1, lon2, lat2))
 
-		if gotSph != wantSph {
-			t.Errorf("%s sphere: got %016x, want %016x", cols[0], gotSph, wantSph)
+		if gotSph0 != wantSph0 {
+			t.Errorf("%s sphere_srid0: got %016x, want %016x", cols[0], gotSph0, wantSph0)
+		}
+		if gotSph4 != wantSph4 {
+			t.Errorf("%s sphere_wgs84: got %016x, want %016x", cols[0], gotSph4, wantSph4)
 		}
 		if gotAnd != wantAnd {
 			t.Errorf("%s andoyer: got %016x, want %016x", cols[0], gotAnd, wantAnd)
@@ -235,9 +265,12 @@ func TestGoldenGeoAndCrossLangHash(t *testing.T) {
 		}
 		wantHashes[cols[0]] = v
 	}
-	hs, ha, hz, hw := computeCrossLangHash()
-	if hs != wantHashes["sphere_100k"] {
-		t.Errorf("sphere_100k hash: got %016x, want %016x", hs, wantHashes["sphere_100k"])
+	hs0, hs4, ha, hz, hw := computeCrossLangHash()
+	if hs0 != wantHashes["sphere_srid0_100k"] {
+		t.Errorf("sphere_srid0_100k hash: got %016x, want %016x", hs0, wantHashes["sphere_srid0_100k"])
+	}
+	if hs4 != wantHashes["sphere_wgs84_100k"] {
+		t.Errorf("sphere_wgs84_100k hash: got %016x, want %016x", hs4, wantHashes["sphere_wgs84_100k"])
 	}
 	if ha != wantHashes["andoyer_100k"] {
 		t.Errorf("andoyer_100k hash: got %016x, want %016x", ha, wantHashes["andoyer_100k"])
@@ -254,9 +287,14 @@ var geoAllocSink float64
 
 func TestGeoZeroAllocs(t *testing.T) {
 	if a := testing.AllocsPerRun(500, func() {
-		geoAllocSink = sphere.DistanceDefaultDeg(18.0686, 59.3293, -122.4194, 37.7749)
+		geoAllocSink = sphere.DistanceSRID0DefaultDeg(18.0686, 59.3293, -122.4194, 37.7749)
 	}); a != 0 {
-		t.Errorf("sphere.DistanceDefaultDeg allocs=%v, want 0", a)
+		t.Errorf("sphere.DistanceSRID0DefaultDeg allocs=%v, want 0", a)
+	}
+	if a := testing.AllocsPerRun(500, func() {
+		geoAllocSink = sphere.DistanceWGS84Deg(18.0686, 59.3293, -122.4194, 37.7749)
+	}); a != 0 {
+		t.Errorf("sphere.DistanceWGS84Deg allocs=%v, want 0", a)
 	}
 	if a := testing.AllocsPerRun(500, func() {
 		geoAllocSink = ellipsoid.WGS84DistanceDeg(18.0686, 59.3293, -122.4194, 37.7749)

@@ -5,7 +5,7 @@
 // Format layouts (2D Point):
 //   - Bare / MySQL wire (25 bytes): [srid u32 LE][0x01][type=0x00000001 LE][x f64 LE][y f64 LE]
 //   - Stored v1 (26 bytes):         [0x01][bare (25 bytes)]
-//                                 = [0x01][srid u32 LE][0x01][type=0x00000001 LE][x f64 LE][y f64 LE]
+//     = [0x01][srid u32 LE][0x01][type=0x00000001 LE][x f64 LE][y f64 LE]
 //   - Plain OGC WKB (21 bytes):     [byteOrder 0x00|0x01][type=1][x f64][y f64]
 //
 // Notice that stored[1:] is byte-for-byte identical to the bare / MySQL wire

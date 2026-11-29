@@ -1,5 +1,6 @@
 # name	fnv1a_64_hex
-sphere_100k	6e15fb870a3e73c8
-andoyer_100k	388140ed83b7dd57
-azimuth_100k	88532e348d94dbde
+sphere_srid0_100k	e4c5838cf3229c34
+sphere_wgs84_100k	b04112a693cf813a
+andoyer_100k	65d7702dee8c4285
+azimuth_100k	00af0541a6d91892
 wkb_2k	178ad33cc2c93e6f

@@ -4,33 +4,42 @@ This document defines the exact binary formats, IEEE 754 constants, evaluation o
 
 ## 1. Elementary Math Contract
 
-All transcendental calls must be correctly rounded to 0.5 ULP under IEEE 754 round-to-nearest-even (`RN`):
+All transcendental calls must be correctly rounded to 0.5 ULP under IEEE 754 round-to-nearest-even (`RN`), pinned to the exact same upstream **CORE-MATH commit `b464d7d`**:
 
-- **Go:** [`github.com/mjonss/crmath`](https://github.com/mjonss/crmath) (pure-Go port of CORE-MATH, `CGO_ENABLED=0`)
-- **Rust:** [`core-math`](https://crates.io/crates/core-math) (CORE-MATH C via zero-overhead static FFI)
+- **Go:** [`github.com/mjonss/crmath`](https://github.com/mjonss/crmath) (`v0.1.1`, pure-Go port of CORE-MATH `b464d7d`, `CGO_ENABLED=0`)
+- **Rust:** `rust/crmath-core` (workspace crate vendoring CORE-MATH `b464d7d` C sources compiled with `-O2 -ffp-contract=off -fno-math-errno`, no `-march=native`, and zero `printf`/`exit(1)` calls; extreme 151-bit-tie `atan2` inputs dispatch to a 512-bit pure-Rust fallback matching Go `crmath.Atan2` bit-for-bit)
 
 ## 2. Unfused Outer Arithmetic
 
 All composite formulas outside elementary functions must use unfused IEEE 754 binary64 `+`, `-`, `*`, `/`, and `sqrt` in the exact parenthesized order specified below:
 
-- **Go:** Every `float64` multiplication feeding `+` or `-` is wrapped in `float64(...)` and enforced by `internal/nofmalint`.
+- **Go:** Every runtime `float64` multiplication (`*` and `*=`) is wrapped in `float64(...)`, enforced by both AST/typecheck lint (`internal/nofmalint/nofmalint_test.go`) and compiled-code verification (`go build -gcflags=-S` on `arm64` and `amd64-v3` in `internal/nofmalint/objdump_test.go`).
 - **Rust:** Uses standard Rust `*` / `+` / `-` (never `mul_add`) with default IEEE rounding.
 - **C++ (future TiFlash):** Compile scalar geospatial kernels with `-ffp-contract=off`.
 
-**Rationale:** Elementary math (`crmath` / `core-math`) requires explicit FMA internally for error-free splits to prove 0.5 ULP rounding. Outer geospatial formulas do not benefit meaningfully from FMA, and forcing unfused avoids Rust `f64::mul_add` calling `libm` `fma()` on baseline `x86_64` (no `+fma`), avoids `GOAMD64=v1` `runtime.x86HasFMA` branches, keeps Rust code readable, and matches MySQL / Boost.Geometry's unfused formulas.
+**Rationale:** Elementary math (`crmath` / `crmath-core`) requires explicit FMA internally for error-free splits to prove 0.5 ULP rounding. Outer geospatial formulas do not benefit meaningfully from FMA, and forcing unfused avoids Rust `f64::mul_add` calling `libm` `fma()` on baseline `x86_64` (no `+fma`), avoids `GOAMD64=v1` `runtime.x86HasFMA` branches, keeps Rust code readable, and matches MySQL / Boost.Geometry's unfused formulas.
 
 ## 3. Binary64 Constants (Pinned IEEE 754 Bit Patterns)
 
-Irrational and non-terminating constants (`Pi`, `TwoPi`, `DegToRad`, `WGS84.F`) use their correctly rounded binary64 values pinned by exact IEEE 754 bit pattern so Go and Rust agree on every bit:
+Constants follow MySQL 9.7 / Boost.Geometry 1.77 and are pinned by exact IEEE 754 bit pattern so Go and Rust agree on every bit:
 
-| Constant | Value | IEEE 754 Hex Bits |
+| Constant | Value / Formula | IEEE 754 Hex Bits |
 | --- | --- | --- |
 | `Pi` | `0x1.921fb54442d18p+1` | `0x400921fb54442d18` |
 | `TwoPi` | `0x1.921fb54442d18p+2` | `0x401921fb54442d18` |
-| `DegToRad` | `0x1.1df46a2529d39p-6` | `0x3f91df46a2529d39` |
-| `DefaultSphereRadius` | `6370986.0` m | `0x41584daa80000000` |
+| `DegToRad4326` | MySQL EPSG:4326 `UNIT["degree", 0.017453292519943278]` | `0x3f91df46a2529d34` |
+| `DefaultRadiusSRID0` | `6370986.0` m (MySQL SRID 0 default) | `0x41584daa80000000` |
+| `DefaultRadiusWGS84` | `(2*WGS84.A + WGS84.B) / 3` (`6371008.771415059` m, MySQL SRID 4326 default) | `0x41584db0315edd45` |
 | `WGS84.A` | `6378137.0` m | `0x415854a640000000` |
-| `WGS84.F` | `1.0 / 298.257223563` | `0x3f6b775a84f3e128` |
+| `WGS84.B` | `A * (1 - 1 / 298.257223563)` (`6356752.314245179` m) | `0x41583fc4141c97d0` |
+| `WGS84.F` | `(A - B) / A` (`0.0033528106647475126`, Boost `formula::flattening`) | `0x3f6b775a84f3e172` |
+
+### Degree-to-Radian Conversion & Formulas
+
+- **`ST_Distance_Sphere` on SRID 0:** converts degrees via `(deg * Pi) / 180.0` and defaults to `DefaultRadiusSRID0` (`6370986.0` m).
+- **`ST_Distance_Sphere` on SRID 4326 (WGS 84):** converts degrees via `deg * DegToRad4326` and defaults to `DefaultRadiusWGS84` (`(2*a + b) / 3 = 6371008.771415059` m).
+- **`ST_Distance` on SRID 4326 (Andoyer):** converts degrees via `deg * DegToRad4326` and evaluates Boost.Geometry 1.77's `acos` Andoyer formulation (`cosD = sinLat1*sinLat2 + (cosLat1*cosLat2)*cosDLon`, `d = acos(clamp(cosD, -1, 1))`, `H = (d + 3*sin(d))/(1 - cosD)`, `G = (d - 3*sin(d))/(1 + cosD)`, `dd = -(f/4)*(H*K + G*L)`, `res = a*(d + dd)`).
+- **Forward Azimuth (`ellipsoid.AzimuthRad`):** spherical initial forward azimuth in `[0, 2*pi)` clockwise from north.
 
 ## 4. Point Binary Codecs (`wkb`)
 

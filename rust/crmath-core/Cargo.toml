@@ -1,0 +1,10 @@
+[package]
+name = "crmath-core"
+version = "0.1.1"
+edition = "2021"
+license = "MIT"
+description = "Pinned CORE-MATH (b464d7d) binary64 elementary math bindings with portable codegen and zero exit(1) calls"
+repository = "https://github.com/mjonss/tidb-geo"
+
+[build-dependencies]
+cc = "1"
