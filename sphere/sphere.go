@@ -14,7 +14,7 @@ const (
 	// for ST_Distance_Sphere (6370986.0 m).
 	DefaultRadius float64 = 0x1.84daa80000000p+22 // 6370986.0
 
-	// DegToRad is the exact binary64 value of pi / 180.
+	// DegToRad is the correctly rounded binary64 value of pi / 180.
 	DegToRad float64 = 0x1.1df46a2529d39p-6
 )
 
@@ -34,8 +34,8 @@ func DistanceRad(lon1, lat1, lon2, lat2, radius float64) float64 {
 	if lon1 == lon2 && lat1 == lat2 {
 		return 0.0
 	}
-	dLat := float64(lat2-lat1) * 0.5
-	dLon := float64(lon2-lon1) * 0.5
+	dLat := float64(float64(lat2-lat1) * 0.5)
+	dLon := float64(float64(lon2-lon1) * 0.5)
 	sinDLat := crmath.Sin(dLat)
 	sinDLon := crmath.Sin(dLon)
 	cosLat1 := crmath.Cos(lat1)
@@ -49,7 +49,7 @@ func DistanceRad(lon1, lat1, lon2, lat2, radius float64) float64 {
 	} else if a <= 0.0 {
 		return 0.0
 	}
-	d := float64(2.0*radius) * crmath.Asin(math.Sqrt(a))
+	d := float64(float64(2.0*radius) * crmath.Asin(math.Sqrt(a)))
 	if d == 0.0 {
 		return 0.0
 	}

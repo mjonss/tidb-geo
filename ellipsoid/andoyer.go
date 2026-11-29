@@ -10,11 +10,11 @@ import (
 )
 
 const (
-	// Pi is the exact binary64 value of pi.
+	// Pi is the correctly rounded binary64 value of pi.
 	Pi float64 = 0x1.921fb54442d18p+1
-	// TwoPi is the exact binary64 value of 2*pi.
+	// TwoPi is the correctly rounded binary64 value of 2*pi.
 	TwoPi float64 = 0x1.921fb54442d18p+2
-	// DegToRad is the exact binary64 value of pi / 180.
+	// DegToRad is the correctly rounded binary64 value of pi / 180.
 	DegToRad float64 = 0x1.1df46a2529d39p-6
 )
 
@@ -47,9 +47,9 @@ func AndoyerDistanceRad(lon1, lat1, lon2, lat2 float64, p Params) float64 {
 		return 0.0
 	}
 
-	fMid := float64(lat1+lat2) * 0.5
-	gHalf := float64(lat1-lat2) * 0.5
-	lHalf := float64(lon1-lon2) * 0.5
+	fMid := float64(float64(lat1+lat2) * 0.5)
+	gHalf := float64(float64(lat1-lat2) * 0.5)
+	lHalf := float64(float64(lon1-lon2) * 0.5)
 
 	sinF, cosF := crmath.Sincos(fMid)
 	sinG, cosG := crmath.Sincos(gHalf)
@@ -76,7 +76,7 @@ func AndoyerDistanceRad(lon1, lat1, lon2, lat2 float64, p Params) float64 {
 		return 0.0
 	}
 	r := math.Sqrt(float64(s*c)) / omega
-	d := float64(2.0*omega) * p.A
+	d := float64(float64(2.0*omega) * p.A)
 	h1 := float64(float64(3.0*r)-1.0) / float64(2.0*c)
 	h2 := float64(float64(3.0*r)+1.0) / float64(2.0*s)
 	term1 := float64(h1 * float64(sinF2*cosG2))

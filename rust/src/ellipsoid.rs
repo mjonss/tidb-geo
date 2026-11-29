@@ -1,11 +1,11 @@
 //! Deterministic ellipsoidal distance (Andoyer's formula) and forward azimuth
 //! backed by CORE-MATH.
 
-/// Exact binary64 value of `pi`.
+/// Correctly rounded binary64 value of `pi`.
 pub const PI: f64 = f64::from_bits(0x4009_21fb_5444_2d18);
-/// Exact binary64 value of `2*pi`.
+/// Correctly rounded binary64 value of `2*pi`.
 pub const TWO_PI: f64 = f64::from_bits(0x4019_21fb_5444_2d18);
-/// Exact binary64 value of `pi / 180`.
+/// Correctly rounded binary64 value of `pi / 180`.
 pub const DEG_TO_RAD: f64 = f64::from_bits(0x3f91_df46_a252_9d39);
 
 /// Oblate reference ellipsoid defined by semi-major axis `a` (meters) and

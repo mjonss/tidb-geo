@@ -19,7 +19,9 @@ All composite formulas outside elementary functions must use unfused IEEE 754 bi
 
 **Rationale:** Elementary math (`crmath` / `core-math`) requires explicit FMA internally for error-free splits to prove 0.5 ULP rounding. Outer geospatial formulas do not benefit meaningfully from FMA, and forcing unfused avoids Rust `f64::mul_add` calling `libm` `fma()` on baseline `x86_64` (no `+fma`), avoids `GOAMD64=v1` `runtime.x86HasFMA` branches, keeps Rust code readable, and matches MySQL / Boost.Geometry's unfused formulas.
 
-## 3. Binary64 Constants (Exact IEEE 754 Bit Patterns)
+## 3. Binary64 Constants (Pinned IEEE 754 Bit Patterns)
+
+Irrational and non-terminating constants (`Pi`, `TwoPi`, `DegToRad`, `WGS84.F`) use their correctly rounded binary64 values pinned by exact IEEE 754 bit pattern so Go and Rust agree on every bit:
 
 | Constant | Value | IEEE 754 Hex Bits |
 | --- | --- | --- |

@@ -3,7 +3,7 @@
 /// MySQL / TiDB default mean Earth radius in meters (6370986.0 m).
 pub const DEFAULT_RADIUS: f64 = f64::from_bits(0x4158_4daa_8000_0000);
 
-/// Exact binary64 value of `pi / 180`.
+/// Correctly rounded binary64 value of `pi / 180`.
 pub const DEG_TO_RAD: f64 = f64::from_bits(0x3f91_df46_a252_9d39);
 
 /// Computes the great-circle distance on a sphere of the given `radius` between
