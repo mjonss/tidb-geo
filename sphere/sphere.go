@@ -15,15 +15,15 @@ const (
 
 	// DefaultRadiusSRID0 is MySQL's default Earth radius in meters for
 	// ST_Distance_Sphere on SRID 0 (6370986.0 m).
-	DefaultRadiusSRID0 float64 = 0x1.84daa80000000p+22 // 6370986.0
+	DefaultRadiusSRID0 float64 = 0x1.84daa80000000p+22
 
-	// DefaultRadius is an alias for DefaultRadiusSRID0 (6370986.0 m).
+	// DefaultRadius is an alias for DefaultRadiusSRID0.
 	DefaultRadius float64 = DefaultRadiusSRID0
 
 	// DefaultRadiusWGS84 is the WGS 84 mean radius (2*a + b) / 3 in meters
 	// (6371008.771415059 m), matching MySQL's default ST_Distance_Sphere radius
 	// for SRID 4326.
-	DefaultRadiusWGS84 float64 = 0x1.84db0315edd45p+22 // 6371008.771415059
+	DefaultRadiusWGS84 float64 = 0x1.84db0315edd45p+22
 
 	// DegToRad4326 is MySQL's EPSG:4326 angular unit conversion factor
 	// (UNIT["degree", 0.017453292519943278]).

@@ -42,9 +42,9 @@ func NewParams(a, invF float64) Params {
 // MySQL's exact derived B and F = (A - B) / A:
 // A = 6378137.0 m, B = 6356752.314245179 m, F = 0.0033528106647475126.
 var WGS84 = Params{
-	A: 0x1.854a640000000p+22, // 6378137.0
-	B: 0x1.83fc4141c97d0p+22, // 6378137.0 * (1.0 - 1.0/298.257223563)
-	F: 0x1.b775a84f3e172p-9,  // (A - B) / A
+	A: 0x1.854a640000000p+22,
+	B: 0x1.83fc4141c97d0p+22,
+	F: 0x1.b775a84f3e172p-9,
 }
 
 // AndoyerDistanceRad computes the ellipsoidal surface distance in meters
