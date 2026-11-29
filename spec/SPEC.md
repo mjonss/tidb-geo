@@ -36,8 +36,8 @@ Irrational and non-terminating constants (`Pi`, `TwoPi`, `DegToRad`, `WGS84.F`) 
 
 On geographic SRS (such as SRID 4326), coordinates are stored longitude-first (`X = lon`, `Y = lat`). Non-finite coordinates (`NaN`, `±Inf`) are rejected on both encode and decode.
 
-- **Stored v1 (26 bytes):** `[0x01][0x01][type=0x20000001 LE][srid u32 LE][x f64 LE][y f64 LE]`
-- **MySQL wire (25 bytes):** `[srid u32 LE][0x01][type=0x00000001 LE][x f64 LE][y f64 LE]` (little-endian required)
+- **Bare / MySQL wire (25 bytes):** `[srid u32 LE][0x01][type=0x00000001 LE][x f64 LE][y f64 LE]` (little-endian required; EWKB Z/M flags allowed in the general bare format, no EWKB SRID flag)
+- **Stored v1 (26 bytes):** `[0x01][bare (25 bytes)]` = `[0x01][srid u32 LE][0x01][type=0x00000001 LE][x f64 LE][y f64 LE]` (`stored[1:]` is byte-for-byte identical to the bare format)
 - **Plain OGC WKB (21 bytes):** `[byteOrder 0x00|0x01][type=1][x f64][y f64]` (accepts LE and BE; encodes LE)
 
 ## 5. Edge Cases & Canonicalization

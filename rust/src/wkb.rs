@@ -1,5 +1,6 @@
-//! Zero-allocation binary codecs for 2D Point geometries in TiDB's stored EWKB
-//! v1 format, MySQL's wire geometry format, and standard OGC WKB.
+//! Zero-allocation binary codecs for 2D Point geometries in TiDB's stored v1
+//! format (Decision 75/76: `[0x01][bare]`), MySQL/bare wire format
+//! (`[srid u32 LE][0x01][type=1 LE][x f64 LE][y f64 LE]`), and plain OGC WKB.
 
 use core::fmt;
 
@@ -9,7 +10,6 @@ pub const BYTE_ORDER_LITTLE_ENDIAN: u8 = 0x01;
 
 pub const TYPE_POINT: u32 = 0x0000_0001;
 pub const FLAG_SRID: u32 = 0x2000_0000;
-pub const TYPE_POINT_SRID: u32 = TYPE_POINT | FLAG_SRID;
 
 pub const STORED_POINT_SIZE: usize = 26;
 pub const MYSQL_POINT_SIZE: usize = 25;
@@ -72,6 +72,7 @@ fn read_f64_be(b: &[u8]) -> f64 {
 }
 
 /// Decodes a 26-byte TiDB stored v1 2D Point without allocating.
+/// Layout: `[0x01][srid u32 LE][0x01][type=0x00000001 LE][x f64 LE][y f64 LE]`.
 pub fn decode_stored_point(b: &[u8]) -> Result<Point, WkbError> {
     if b.is_empty() {
         return Err(WkbError::Invalid);
@@ -79,29 +80,7 @@ pub fn decode_stored_point(b: &[u8]) -> Result<Point, WkbError> {
     if b[0] != VERSION1 {
         return Err(WkbError::UnsupportedVersion);
     }
-    if b.len() != STORED_POINT_SIZE {
-        return Err(WkbError::Invalid);
-    }
-    if b[1] != BYTE_ORDER_LITTLE_ENDIAN {
-        if b[1] == BYTE_ORDER_BIG_ENDIAN {
-            return Err(WkbError::BigEndianNotAllowed);
-        }
-        return Err(WkbError::Invalid);
-    }
-    let typ = read_u32_le(&b[2..6]);
-    if typ != TYPE_POINT_SRID {
-        if (typ & FLAG_SRID) == 0 {
-            return Err(WkbError::Invalid);
-        }
-        return Err(WkbError::NotPoint);
-    }
-    let srid = read_u32_le(&b[6..10]);
-    let x = read_f64_le(&b[10..18]);
-    let y = read_f64_le(&b[18..26]);
-    if !x.is_finite() || !y.is_finite() {
-        return Err(WkbError::NonFiniteCoord);
-    }
-    Ok(Point { srid, x, y })
+    decode_mysql_point(&b[1..])
 }
 
 /// Encodes a 26-byte TiDB stored v1 2D Point into a fixed stack array.
@@ -111,15 +90,15 @@ pub fn encode_stored_point(p: Point) -> Result<[u8; STORED_POINT_SIZE], WkbError
     }
     let mut buf = [0u8; STORED_POINT_SIZE];
     buf[0] = VERSION1;
-    buf[1] = BYTE_ORDER_LITTLE_ENDIAN;
-    buf[2..6].copy_from_slice(&TYPE_POINT_SRID.to_le_bytes());
-    buf[6..10].copy_from_slice(&p.srid.to_le_bytes());
+    buf[1..5].copy_from_slice(&p.srid.to_le_bytes());
+    buf[5] = BYTE_ORDER_LITTLE_ENDIAN;
+    buf[6..10].copy_from_slice(&TYPE_POINT.to_le_bytes());
     buf[10..18].copy_from_slice(&p.x.to_bits().to_le_bytes());
     buf[18..26].copy_from_slice(&p.y.to_bits().to_le_bytes());
     Ok(buf)
 }
 
-/// Decodes a 25-byte MySQL wire format 2D Point without allocating.
+/// Decodes a 25-byte bare / MySQL wire format 2D Point without allocating.
 pub fn decode_mysql_point(b: &[u8]) -> Result<Point, WkbError> {
     if b.len() != MYSQL_POINT_SIZE {
         return Err(WkbError::Invalid);
@@ -132,6 +111,9 @@ pub fn decode_mysql_point(b: &[u8]) -> Result<Point, WkbError> {
     }
     let typ = read_u32_le(&b[5..9]);
     if typ != TYPE_POINT {
+        if (typ & FLAG_SRID) != 0 {
+            return Err(WkbError::Invalid);
+        }
         return Err(WkbError::NotPoint);
     }
     let srid = read_u32_le(&b[0..4]);
@@ -143,7 +125,7 @@ pub fn decode_mysql_point(b: &[u8]) -> Result<Point, WkbError> {
     Ok(Point { srid, x, y })
 }
 
-/// Encodes a 25-byte MySQL wire format 2D Point into a fixed stack array.
+/// Encodes a 25-byte bare / MySQL wire format 2D Point into a fixed stack array.
 pub fn encode_mysql_point(p: Point) -> Result<[u8; MYSQL_POINT_SIZE], WkbError> {
     if !p.x.is_finite() || !p.y.is_finite() {
         return Err(WkbError::NonFiniteCoord);
@@ -197,14 +179,21 @@ pub fn encode_wkb_point(x: f64, y: f64) -> Result<[u8; WKB_POINT_SIZE], WkbError
     Ok(buf)
 }
 
-/// Rewrites a validated 26-byte stored v1 Point into a 25-byte MySQL wire Point.
+/// Validates a 26-byte stored v1 Point and returns its 25-byte bare / MySQL
+/// representation (identical to `stored[1..]`).
 pub fn stored_to_mysql_point(stored: &[u8]) -> Result<[u8; MYSQL_POINT_SIZE], WkbError> {
-    let p = decode_stored_point(stored)?;
-    encode_mysql_point(p)
+    decode_stored_point(stored)?;
+    let mut buf = [0u8; MYSQL_POINT_SIZE];
+    buf.copy_from_slice(&stored[1..]);
+    Ok(buf)
 }
 
-/// Rewrites a validated 25-byte MySQL wire Point into a 26-byte stored v1 Point.
+/// Validates a 25-byte bare / MySQL Point and returns its 26-byte stored v1
+/// representation (`[VERSION1]` followed by `mysql`).
 pub fn mysql_to_stored_point(mysql: &[u8]) -> Result<[u8; STORED_POINT_SIZE], WkbError> {
-    let p = decode_mysql_point(mysql)?;
-    encode_stored_point(p)
+    decode_mysql_point(mysql)?;
+    let mut buf = [0u8; STORED_POINT_SIZE];
+    buf[0] = VERSION1;
+    buf[1..].copy_from_slice(mysql);
+    Ok(buf)
 }

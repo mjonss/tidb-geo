@@ -129,6 +129,7 @@ fn golden_wkb_vectors_match_go_byte_for_byte() {
 
         assert_eq!(&got_stored[..], &want_stored[..], "{label} stored mismatch");
         assert_eq!(&got_mysql[..], &want_mysql[..], "{label} mysql mismatch");
+        assert_eq!(&got_stored[1..], &got_mysql[..], "{label} stored[1..] != bare/mysql");
         assert_eq!(&got_wkb[..], &want_wkb[..], "{label} wkb mismatch");
 
         let dp = wkb::decode_stored_point(&want_stored).unwrap();
@@ -217,6 +218,24 @@ fn wkb_error_cases_match_go() {
     assert_eq!(
         wkb::decode_mysql_point(&be_mysql),
         Err(wkb::WkbError::BigEndianNotAllowed)
+    );
+
+    let mut with_srid_flag = [0u8; wkb::STORED_POINT_SIZE];
+    with_srid_flag[0] = wkb::VERSION1;
+    with_srid_flag[5] = wkb::BYTE_ORDER_LITTLE_ENDIAN;
+    with_srid_flag[6..10].copy_from_slice(&(wkb::TYPE_POINT | wkb::FLAG_SRID).to_le_bytes());
+    assert_eq!(
+        wkb::decode_stored_point(&with_srid_flag),
+        Err(wkb::WkbError::Invalid)
+    );
+
+    let mut point_z = [0u8; wkb::STORED_POINT_SIZE];
+    point_z[0] = wkb::VERSION1;
+    point_z[5] = wkb::BYTE_ORDER_LITTLE_ENDIAN;
+    point_z[6..10].copy_from_slice(&(wkb::TYPE_POINT | 0x8000_0000).to_le_bytes());
+    assert_eq!(
+        wkb::decode_stored_point(&point_z),
+        Err(wkb::WkbError::NotPoint)
     );
 
     assert_eq!(

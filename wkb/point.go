@@ -1,12 +1,16 @@
 // Package wkb implements zero-allocation binary codecs for 2D Point geometries
-// in TiDB's stored EWKB v1 format, MySQL's wire geometry format, and standard
-// OGC WKB.
+// in TiDB's stored v1 format (Decision 75/76), MySQL/bare wire format, and
+// standard OGC WKB.
 //
 // Format layouts (2D Point):
-//   - Stored v1 (26 bytes): [0x01][0x01][type=0x20000001 LE][srid u32 LE][x f64 LE][y f64 LE]
-//   - MySQL wire (25 bytes): [srid u32 LE][0x01][type=0x00000001 LE][x f64 LE][y f64 LE]
-//   - Plain WKB (21 bytes): [byteOrder 0x00|0x01][type=1][x f64][y f64]
+//   - Bare / MySQL wire (25 bytes): [srid u32 LE][0x01][type=0x00000001 LE][x f64 LE][y f64 LE]
+//   - Stored v1 (26 bytes):         [0x01][bare (25 bytes)]
+//                                 = [0x01][srid u32 LE][0x01][type=0x00000001 LE][x f64 LE][y f64 LE]
+//   - Plain OGC WKB (21 bytes):     [byteOrder 0x00|0x01][type=1][x f64][y f64]
 //
+// Notice that stored[1:] is byte-for-byte identical to the bare / MySQL wire
+// representation (EWKB Z/M flags are permitted in the general bare format,
+// with no EWKB SRID flag; this package validates 2D Point values specifically).
 // On geographic spatial reference systems (such as SRID 4326), X is longitude
 // and Y is latitude (longitude-first, matching MySQL and TiDB storage).
 package wkb
@@ -18,7 +22,7 @@ import (
 )
 
 const (
-	// Version1 is the version prefix byte for TiDB's stored EWKB format.
+	// Version1 is the version prefix byte for TiDB's stored geometry format.
 	Version1 byte = 0x01
 
 	// ByteOrderBigEndian is the OGC WKB big-endian (XDR) marker.
@@ -26,16 +30,14 @@ const (
 	// ByteOrderLittleEndian is the OGC WKB little-endian (NDR) marker.
 	ByteOrderLittleEndian byte = 0x01
 
-	// TypePoint is the OGC WKB 2D Point geometry type code.
+	// TypePoint is the OGC WKB 2D Point geometry type code (no Z, M, or SRID flags).
 	TypePoint uint32 = 0x00000001
-	// FlagSRID is the PostGIS EWKB flag indicating an inline 4-byte SRID.
+	// FlagSRID is the PostGIS EWKB SRID flag (disallowed in bare and stored v1).
 	FlagSRID uint32 = 0x20000000
-	// TypePointSRID is the stored v1 root type word for a 2D Point.
-	TypePointSRID uint32 = TypePoint | FlagSRID
 
-	// StoredPointSize is the exact byte length of a stored v1 2D Point.
+	// StoredPointSize is the exact byte length of a stored v1 2D Point (1 + 25).
 	StoredPointSize = 26
-	// MySQLPointSize is the exact byte length of a MySQL wire 2D Point.
+	// MySQLPointSize is the exact byte length of a bare / MySQL wire 2D Point.
 	MySQLPointSize = 25
 	// WKBPointSize is the exact byte length of a plain OGC WKB 2D Point.
 	WKBPointSize = 21
@@ -46,7 +48,7 @@ var (
 	ErrInvalid = errors.New("wkb: invalid geometry bytes")
 	// ErrUnsupportedVersion indicates an unknown stored format version byte.
 	ErrUnsupportedVersion = errors.New("wkb: unsupported stored format version")
-	// ErrNotPoint indicates valid framing for a non-Point geometry type.
+	// ErrNotPoint indicates valid framing for a non-2D-Point geometry type.
 	ErrNotPoint = errors.New("wkb: geometry is not a 2D point")
 	// ErrNonFiniteCoord indicates NaN or Inf coordinate values.
 	ErrNonFiniteCoord = errors.New("wkb: non-finite coordinate")
@@ -67,6 +69,7 @@ func isFinite(v float64) bool {
 }
 
 // DecodeStoredPoint decodes a 26-byte TiDB stored v1 2D Point without allocating.
+// Layout: [0x01][srid u32 LE][0x01][type=0x00000001 LE][x f64 LE][y f64 LE].
 func DecodeStoredPoint(b []byte) (Point, error) {
 	if len(b) < 1 {
 		return Point{}, ErrInvalid
@@ -74,29 +77,7 @@ func DecodeStoredPoint(b []byte) (Point, error) {
 	if b[0] != Version1 {
 		return Point{}, ErrUnsupportedVersion
 	}
-	if len(b) != StoredPointSize {
-		return Point{}, ErrInvalid
-	}
-	if b[1] != ByteOrderLittleEndian {
-		if b[1] == ByteOrderBigEndian {
-			return Point{}, ErrBigEndianNotAllowed
-		}
-		return Point{}, ErrInvalid
-	}
-	typ := binary.LittleEndian.Uint32(b[2:6])
-	if typ != TypePointSRID {
-		if (typ & FlagSRID) == 0 {
-			return Point{}, ErrInvalid
-		}
-		return Point{}, ErrNotPoint
-	}
-	srid := binary.LittleEndian.Uint32(b[6:10])
-	x := math.Float64frombits(binary.LittleEndian.Uint64(b[10:18]))
-	y := math.Float64frombits(binary.LittleEndian.Uint64(b[18:26]))
-	if !isFinite(x) || !isFinite(y) {
-		return Point{}, ErrNonFiniteCoord
-	}
-	return Point{SRID: srid, X: x, Y: y}, nil
+	return DecodeMySQLPoint(b[1:])
 }
 
 // AppendStoredPoint appends a 26-byte TiDB stored v1 2D Point to dst.
@@ -106,16 +87,17 @@ func AppendStoredPoint(dst []byte, p Point) ([]byte, error) {
 	}
 	var buf [StoredPointSize]byte
 	buf[0] = Version1
-	buf[1] = ByteOrderLittleEndian
-	binary.LittleEndian.PutUint32(buf[2:6], TypePointSRID)
-	binary.LittleEndian.PutUint32(buf[6:10], p.SRID)
+	binary.LittleEndian.PutUint32(buf[1:5], p.SRID)
+	buf[5] = ByteOrderLittleEndian
+	binary.LittleEndian.PutUint32(buf[6:10], TypePoint)
 	binary.LittleEndian.PutUint64(buf[10:18], math.Float64bits(p.X))
 	binary.LittleEndian.PutUint64(buf[18:26], math.Float64bits(p.Y))
 	return append(dst, buf[:]...), nil
 }
 
-// DecodeMySQLPoint decodes a 25-byte MySQL wire format 2D Point without allocating.
-// Matches MySQL 9.7 / TiDB geo-codec: requires little-endian byte order.
+// DecodeMySQLPoint decodes a 25-byte bare / MySQL wire format 2D Point without
+// allocating. Matches MySQL 9.7 / TiDB geo-codec: requires little-endian byte
+// order and rejects the EWKB SRID flag in the type word.
 func DecodeMySQLPoint(b []byte) (Point, error) {
 	if len(b) != MySQLPointSize {
 		return Point{}, ErrInvalid
@@ -128,6 +110,9 @@ func DecodeMySQLPoint(b []byte) (Point, error) {
 	}
 	typ := binary.LittleEndian.Uint32(b[5:9])
 	if typ != TypePoint {
+		if (typ & FlagSRID) != 0 {
+			return Point{}, ErrInvalid
+		}
 		return Point{}, ErrNotPoint
 	}
 	srid := binary.LittleEndian.Uint32(b[0:4])
@@ -139,7 +124,7 @@ func DecodeMySQLPoint(b []byte) (Point, error) {
 	return Point{SRID: srid, X: x, Y: y}, nil
 }
 
-// AppendMySQLPoint appends a 25-byte MySQL wire format 2D Point to dst.
+// AppendMySQLPoint appends a 25-byte bare / MySQL wire format 2D Point to dst.
 func AppendMySQLPoint(dst []byte, p Point) ([]byte, error) {
 	if !isFinite(p.X) || !isFinite(p.Y) {
 		return nil, ErrNonFiniteCoord
@@ -192,20 +177,21 @@ func AppendWKBPoint(dst []byte, x, y float64) ([]byte, error) {
 	return append(dst, buf[:]...), nil
 }
 
-// StoredToMySQLPoint rewrites a validated 26-byte stored v1 Point into a 25-byte MySQL Point.
+// StoredToMySQLPoint validates a 26-byte stored v1 Point and appends its 25-byte
+// bare / MySQL representation (identical to stored[1:]).
 func StoredToMySQLPoint(dst []byte, stored []byte) ([]byte, error) {
-	p, err := DecodeStoredPoint(stored)
-	if err != nil {
+	if _, err := DecodeStoredPoint(stored); err != nil {
 		return nil, err
 	}
-	return AppendMySQLPoint(dst, p)
+	return append(dst, stored[1:]...), nil
 }
 
-// MySQLToStoredPoint rewrites a validated 25-byte MySQL Point into a 26-byte stored v1 Point.
+// MySQLToStoredPoint validates a 25-byte bare / MySQL Point and appends the
+// 26-byte stored v1 representation ([Version1] + mysql).
 func MySQLToStoredPoint(dst []byte, mysql []byte) ([]byte, error) {
-	p, err := DecodeMySQLPoint(mysql)
-	if err != nil {
+	if _, err := DecodeMySQLPoint(mysql); err != nil {
 		return nil, err
 	}
-	return AppendStoredPoint(dst, p)
+	dst = append(dst, Version1)
+	return append(dst, mysql...), nil
 }

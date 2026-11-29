@@ -31,7 +31,7 @@ Both implementations use correctly rounded (0.5 ULP RN) transcendental math from
 
 ### Role of `wkb/` alongside TiDB's `pkg/util/geocodec`
 
-TiDB's full geometry codec (`pkg/util/geocodec`) handles all OGC geometry types. `tidb-geo/rust/src/wkb.rs` provides the zero-allocation Rust decoder TiKV coprocessor needs for TiDB's 26-byte stored EWKB v1 `Point` layout, and `tidb-geo/wkb` mirrors it in Go so the shared `testdata/golden_wkb.tsv` corpus validates Go and Rust byte-for-byte standalone. `tidb-server` can continue using `pkg/util/geocodec` directly and call only `sphere` / `ellipsoid`.
+TiDB's full geometry codec (`pkg/util/geocodec`) handles all OGC geometry types. `tidb-geo/rust/src/wkb.rs` provides the zero-allocation Rust decoder TiKV coprocessor needs for TiDB's 26-byte stored v1 `Point` layout (`[0x01][srid u32 LE][0x01][type=1 LE][x][y]`, i.e. version byte followed by the bare value), and `tidb-geo/wkb` mirrors it in Go so the shared `testdata/golden_wkb.tsv` corpus validates Go and Rust byte-for-byte standalone. `tidb-server` can continue using `pkg/util/geocodec` directly and call only `sphere` / `ellipsoid`.
 
 ### TiKV `x86_64` build note (`core-math`)
 

@@ -41,6 +41,9 @@ func TestPointRoundTripsAndConversions(t *testing.T) {
 		if len(mysqlBytes) != MySQLPointSize {
 			t.Fatalf("mysql len=%d, want %d", len(mysqlBytes), MySQLPointSize)
 		}
+		if !bytes.Equal(stored[1:], mysqlBytes) {
+			t.Fatalf("Decision 76 invariant violated: stored[1:] != bare/mysql bytes")
+		}
 		gotM, err := DecodeMySQLPoint(mysqlBytes)
 		if err != nil {
 			t.Fatalf("DecodeMySQLPoint: %v", err)
@@ -94,13 +97,21 @@ func TestPointErrors(t *testing.T) {
 	if _, err := DecodeStoredPoint(badVer); !errors.Is(err, ErrUnsupportedVersion) {
 		t.Fatalf("bad version: got %v, want ErrUnsupportedVersion", err)
 	}
-	// Stored without SRID flag rejected
-	noSRID := make([]byte, StoredPointSize)
-	noSRID[0] = Version1
-	noSRID[1] = ByteOrderLittleEndian
-	binary.LittleEndian.PutUint32(noSRID[2:6], TypePoint)
-	if _, err := DecodeStoredPoint(noSRID); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("stored without SRID flag: got %v, want ErrInvalid", err)
+	// Stored with EWKB SRID flag in the type word is rejected (SRID precedes WKB in v1).
+	withSRIDFlag := make([]byte, StoredPointSize)
+	withSRIDFlag[0] = Version1
+	withSRIDFlag[5] = ByteOrderLittleEndian
+	binary.LittleEndian.PutUint32(withSRIDFlag[6:10], TypePoint|FlagSRID)
+	if _, err := DecodeStoredPoint(withSRIDFlag); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("stored with EWKB SRID flag: got %v, want ErrInvalid", err)
+	}
+	// Stored 3D Point Z rejected as ErrNotPoint (only 2D Point decoded here).
+	pointZ := make([]byte, StoredPointSize)
+	pointZ[0] = Version1
+	pointZ[5] = ByteOrderLittleEndian
+	binary.LittleEndian.PutUint32(pointZ[6:10], TypePoint|0x80000000)
+	if _, err := DecodeStoredPoint(pointZ); !errors.Is(err, ErrNotPoint) {
+		t.Fatalf("stored PointZ: got %v, want ErrNotPoint", err)
 	}
 	// Big-endian MySQL rejected
 	beMySQL := make([]byte, MySQLPointSize)
