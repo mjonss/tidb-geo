@@ -11,11 +11,13 @@ Both implementations use correctly rounded (0.5 ULP RN) transcendental math pinn
 ├── go.mod                 # module github.com/mjonss/tidb-geo (uses github.com/mjonss/crmath v0.1.1)
 ├── wkb/                   # 0-alloc 2D Point codecs (TiDB stored v1, MySQL wire, OGC WKB)
 ├── sphere/                # ST_Distance_Sphere for SRID 0 and SRID 4326 (unfused Haversine + crmath)
-├── ellipsoid/             # WGS84 Boost/MySQL Andoyer distance & spherical forward azimuth
+├── ellipsoid/             # Parameterized Boost/MySQL Andoyer distance, ST_Length & spherical azimuth
+├── include/tidb_geo.h     # C99/C++17 C ABI header for TiFlash
+├── c/test_c_abi.c         # C ABI verification harness (links libtidb_geo_c.a)
 ├── internal/nofmalint/    # go/ast + go/types FMA lint AND compiled-code (go build -gcflags=-S) FMA check
-├── rust/                  # Cargo workspace: `tidb-geo` + vendored `crmath-core` (CORE-MATH b464d7d)
-├── spec/SPEC.md           # Exact constants, byte layouts, and evaluation order
-├── testdata/              # Shared cross-language golden vectors & 100k bit-hashes
+├── rust/                  # Cargo workspace: `tidb-geo`, vendored `crmath-core`, and `tidb-geo-c` (staticlib/cdylib)
+├── spec/SPEC.md           # Exact constants, byte layouts, C ABI, and evaluation order
+├── testdata/              # Cross-language golden vectors, 100k bit-hashes, and MySQL 9.7.2 reference vectors
 └── .github/workflows/     # Cross-language + cross-architecture CI matrix (Go 1.26 & 1.27, Rust)
 ```
 
@@ -25,8 +27,8 @@ Both implementations use correctly rounded (0.5 ULP RN) transcendental math pinn
 
 - **`ST_Distance_Sphere` (SRID 0):** converts degrees with `(deg * Pi) / 180.0` and defaults to `6370986.0` m.
 - **`ST_Distance_Sphere` (SRID 4326 / WGS 84):** uses MySQL's EPSG:4326 degree unit (`0.017453292519943278`) and WGS 84 mean radius `(2*a + b) / 3 = 6371008.771415059` m.
-- **`ST_Distance` (SRID 4326 / Andoyer):** uses Boost.Geometry 1.77's `acos` Andoyer formulation with `b = a * (1 - 1/invF)`, `f = (a - b) / a`, and MySQL's EPSG:4326 degree unit.
-- Because both Go and Rust use correctly rounded CORE-MATH trig rather than host `libm`, results are bit-identical across every CPU and OS, while matching MySQL 9.7's results on ~99.8–99.9% of inputs (the remaining ~0.1–0.2% are 1 ULP differences from glibc `libm`).
+- **`ST_Distance` & `ST_Length` (geographic ellipsoids, e.g. SRID 4326, 4267, 4807):** uses Boost.Geometry 1.77's `acos` Andoyer formulation with `b = a * (1 - 1/invF)`, `f = (a - b) / a`, Boost's `2^-52` near-antipode epsilon guard, and arbitrary ellipsoid/angular-unit parameters (`WGS84DistanceDeg` / `WGS84LengthDeg` as convenience wrappers for SRID 4326). `ST_Length` uses Neumaier compensated summation (`LengthAcc`, ~106-bit precision) so results are deterministic across platforms while matching Boost's `long double` accumulator.
+- **MySQL 9.7.2 reference verification:** `testdata/mysql_9_7_reference.tsv` contains 78 vectors measured directly from MySQL 9.7.2 (exact IEEE 754 bits extracted via WKB), tested in Go, Rust, and C (71/78 bit-identical; the remaining 7 differ by `1e-15` to `3.3e-10` relative error from host glibc `libm` trig and Boost's `dlon == 0` meridian path).
 
 ### Why `rust/crmath-core` Vendors CORE-MATH `b464d7d` Directly
 
@@ -54,8 +56,12 @@ TiDB's full geometry codec (`pkg/util/geocodec`) handles all OGC geometry types.
 # Go tests (includes AST + compiled-code FMA checks, 0-alloc checks, golden vectors, and 100k cross-language hashes)
 CGO_ENABLED=0 go test -v ./...
 
-# Rust workspace tests (crmath-core 26 extreme atan2 tests + tidb-geo golden vectors & 100k hashes against Go)
-cargo test --manifest-path rust/Cargo.toml --workspace
+# Rust workspace tests (crmath-core 26 extreme atan2 tests + tidb-geo golden vectors, MySQL 9.7 vectors & 100k hashes)
+cargo test --manifest-path rust/Cargo.toml --workspace --release
+
+# C ABI staticlib build and C99 verification (TiFlash integration)
+cargo build --manifest-path rust/Cargo.toml --release -p tidb-geo-c
+cc -std=c99 -O2 -Wall -Wextra -Werror -Iinclude c/test_c_abi.c rust/target/release/libtidb_geo_c.a -lm -o /tmp/test_c_abi && /tmp/test_c_abi
 ```
 
 ## License

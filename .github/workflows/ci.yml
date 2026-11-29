@@ -62,5 +62,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Rust workspace tests (crmath-core + tidb-geo golden corpus)
-        run: cargo test --manifest-path rust/Cargo.toml --workspace -- --nocapture
+      - name: Rust workspace tests (crmath-core + tidb-geo golden corpus + MySQL 9.7 vectors)
+        run: cargo test --manifest-path rust/Cargo.toml --workspace --release -- --nocapture
+      - name: Build TiFlash C ABI staticlib and run C99 + C++17 verification
+        run: |
+          cargo build --manifest-path rust/Cargo.toml --release -p tidb-geo-c
+          if [ "$(uname -s)" = "Linux" ]; then
+            LIBS="-lm -lpthread -ldl"
+          else
+            LIBS="-lm"
+          fi
+          cc -std=c99 -O2 -Wall -Wextra -Werror -Iinclude c/test_c_abi.c rust/target/release/libtidb_geo_c.a $LIBS -o /tmp/test_c_abi
+          /tmp/test_c_abi
+          printf '#include "tidb_geo.h"\nint check_abi() { return tidb_geo_abi_version() == TIDB_GEO_ABI_VERSION; }\n' | c++ -std=c++17 -O2 -Wall -Wextra -Werror -Iinclude -x c++ -c -o /tmp/test_cpp_hdr.o -
+          rm -f /tmp/test_c_abi /tmp/test_cpp_hdr.o

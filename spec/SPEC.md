@@ -38,10 +38,15 @@ Constants follow MySQL 9.7 / Boost.Geometry 1.77 and are pinned by exact IEEE 75
 
 - **`ST_Distance_Sphere` on SRID 0:** converts degrees via `(deg * Pi) / 180.0` and defaults to `DefaultRadiusSRID0` (`6370986.0` m).
 - **`ST_Distance_Sphere` on SRID 4326 (WGS 84):** converts degrees via `deg * DegToRad4326` and defaults to `DefaultRadiusWGS84` (`(2*a + b) / 3 = 6371008.771415059` m).
-- **`ST_Distance` on SRID 4326 (Andoyer):** converts degrees via `deg * DegToRad4326` and evaluates Boost.Geometry 1.77's `acos` Andoyer formulation (`cosD = sinLat1*sinLat2 + (cosLat1*cosLat2)*cosDLon`, `d = acos(clamp(cosD, -1, 1))`, `H = (d + 3*sin(d))/(1 - cosD)`, `G = (d - 3*sin(d))/(1 + cosD)`, `dd = -(f/4)*(H*K + G*L)`, `res = a*(d + dd)`).
+- **`ST_Distance` on geographic SRS (Andoyer):** converts angular coordinates via `coord * degToRad` (for SRID 4326, `DegToRad4326`) and evaluates Boost.Geometry 1.77's `acos` Andoyer formulation (`cosD = sinLat1*sinLat2 + (cosLat1*cosLat2)*cosDLon`, `d = acos(clamp(cosD, -1, 1))`, `H = (d + 3*sin(d))/(1 - cosD)` when `1 - cosD > 2^-52` else `0`, `G = (d - 3*sin(d))/(1 + cosD)` when `1 + cosD > 2^-52` else `0`, `dd = -(f/4)*(H*K + G*L)`, `res = a*(d + dd)`).
+- **`ST_Length` on geographic SRS (`AndoyerLengthUnitDeg`, `WGS84LengthDeg`, `LengthAcc`):** parameterized by any ellipsoid `Params{A, B, F}` and angular unit `degToRad` (not hardcoded to SRID 4326). Evaluates consecutive segment distances with `AndoyerDistanceRad` and accumulates them using Neumaier compensated summation (`sum`, `comp`; ~106-bit effective precision, pure binary64 `+`/`-`). This avoids platform-dependent `long double` divergence (80-bit on Linux `x86_64`, 128-bit on Linux `aarch64`, 64-bit on macOS `arm64`) while matching Boost.Geometry / MySQL `ST_Length` even on mixed-scale polylines.
 - **Forward Azimuth (`ellipsoid.AzimuthRad`):** spherical initial forward azimuth in `[0, 2*pi)` clockwise from north.
 
-## 4. Point Binary Codecs (`wkb`)
+## 4. C ABI (`include/tidb_geo.h` & `rust/tidb-geo-c`)
+
+For TiFlash and other C/C++ consumers, `rust/tidb-geo-c` builds a static/shared library (`libtidb_geo_c.a`) exporting the C99/C++17-compatible API declared in `include/tidb_geo.h`, covering sphere distance, parameterized Andoyer distance and `ST_Length` (slice and streaming `tidb_geo_length_acc_t`), spherical azimuth, WKB 2D point codecs, and all 14 pinned CORE-MATH `b464d7d` elementary math functions.
+
+## 5. Point Binary Codecs (`wkb`)
 
 On geographic SRS (such as SRID 4326), coordinates are stored longitude-first (`X = lon`, `Y = lat`). Non-finite coordinates (`NaN`, `±Inf`) are rejected on both encode and decode.
 
@@ -49,7 +54,7 @@ On geographic SRS (such as SRID 4326), coordinates are stored longitude-first (`
 - **Stored v1 (26 bytes):** `[0x01][bare (25 bytes)]` = `[0x01][srid u32 LE][0x01][type=0x00000001 LE][x f64 LE][y f64 LE]` (`stored[1:]` is byte-for-byte identical to the bare format)
 - **Plain OGC WKB (21 bytes):** `[byteOrder 0x00|0x01][type=1][x f64][y f64]` (accepts LE and BE; encodes LE)
 
-## 5. Edge Cases & Canonicalization
+## 6. Edge Cases & Canonicalization
 
 - Identical finite points return `+0.0` for distance and `NaN` for azimuth.
 - Negative zero outputs are normalized to `+0.0`.

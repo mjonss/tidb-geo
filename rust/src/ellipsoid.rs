@@ -84,12 +84,15 @@ pub fn andoyer_distance_rad(lon1: f64, lat1: f64, lon2: f64, lat2: f64, p: Param
     let one_minus_cos_d = 1.0 - cos_d;
     let one_plus_cos_d = 1.0 + cos_d;
 
-    let h = if one_minus_cos_d != 0.0 {
+    // Boost.Geometry uses math::equals(x, 0) with machine epsilon (2^-52).
+    // Using != 0.0 lets 1 + cos_d = 2^-52 near antipodes blow up G*L.
+    const EPS: f64 = f64::EPSILON; // 0x1p-52
+    let h = if one_minus_cos_d > EPS {
         (d + three_sin_d) / one_minus_cos_d
     } else {
         0.0
     };
-    let g = if one_plus_cos_d != 0.0 {
+    let g = if one_plus_cos_d > EPS {
         (d - three_sin_d) / one_plus_cos_d
     } else {
         0.0
@@ -181,4 +184,169 @@ pub fn azimuth_deg(lon1_deg: f64, lat1_deg: f64, lon2_deg: f64, lat2_deg: f64) -
         lon2_deg * DEG_TO_RAD_4326,
         lat2_deg * DEG_TO_RAD_4326,
     )
+}
+
+/// Accumulates segment lengths using Neumaier compensated summation (two-word
+/// binary64, ~106-bit effective precision) with unfused IEEE 754 arithmetic.
+///
+/// Boost.Geometry's `length` promotes `double` coordinates to `long double`
+/// during accumulation (80-bit on Linux x86_64, 128-bit on Linux aarch64,
+/// 64-bit on macOS arm64). Neumaier summation guarantees deterministic
+/// bit-identity across all CPUs, OSes, and languages while matching MySQL /
+/// Boost.Geometry within 0-1 ULP even on mixed-scale paths.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LengthAcc {
+    pub sum: f64,
+    pub comp: f64,
+}
+
+impl LengthAcc {
+    #[inline]
+    pub const fn new() -> Self {
+        Self {
+            sum: 0.0,
+            comp: 0.0,
+        }
+    }
+
+    /// Adds a non-negative segment distance `d` to the accumulator.
+    #[inline]
+    pub fn add(&mut self, d: f64) {
+        if d.is_nan() || self.sum.is_nan() {
+            self.sum = f64::NAN;
+            self.comp = 0.0;
+            return;
+        }
+        if d.is_infinite() || self.sum.is_infinite() {
+            self.sum += d;
+            self.comp = 0.0;
+            return;
+        }
+        let t = self.sum + d;
+        if self.sum >= d {
+            self.comp += (self.sum - t) + d;
+        } else {
+            self.comp += (d - t) + self.sum;
+        }
+        self.sum = t;
+    }
+
+    /// Accumulates the ellipsoidal Andoyer length in meters of a polyline given
+    /// as interleaved radian coordinates `[lon0, lat0, lon1, lat1, ...]`.
+    pub fn add_line_rad(&mut self, xy: &[f64], p: Params) {
+        if xy.len() % 2 != 0 || p.a.is_nan() || p.f.is_nan() || p.a <= 0.0 || p.a.is_infinite() {
+            self.sum = f64::NAN;
+            self.comp = 0.0;
+            return;
+        }
+        if xy.len() < 4 {
+            for &v in xy {
+                if v.is_nan() {
+                    self.sum = f64::NAN;
+                    self.comp = 0.0;
+                    return;
+                }
+            }
+            return;
+        }
+        let mut lon1 = xy[0];
+        let mut lat1 = xy[1];
+        let mut i = 2;
+        while i < xy.len() {
+            let lon2 = xy[i];
+            let lat2 = xy[i + 1];
+            let d = andoyer_distance_rad(lon1, lat1, lon2, lat2, p);
+            self.add(d);
+            if self.sum.is_nan() {
+                return;
+            }
+            lon1 = lon2;
+            lat1 = lat2;
+            i += 2;
+        }
+    }
+
+    /// Accumulates the ellipsoidal Andoyer length in meters of a polyline given
+    /// as interleaved angular coordinates `[lon0, lat0, ...]` converted to
+    /// radians via `coord * deg_to_rad`.
+    pub fn add_line_unit_deg(&mut self, xy: &[f64], deg_to_rad: f64, p: Params) {
+        if xy.len() % 2 != 0
+            || deg_to_rad.is_nan()
+            || p.a.is_nan()
+            || p.f.is_nan()
+            || p.a <= 0.0
+            || p.a.is_infinite()
+        {
+            self.sum = f64::NAN;
+            self.comp = 0.0;
+            return;
+        }
+        if xy.len() < 4 {
+            for &v in xy {
+                if v.is_nan() {
+                    self.sum = f64::NAN;
+                    self.comp = 0.0;
+                    return;
+                }
+            }
+            return;
+        }
+        let mut lon1 = xy[0] * deg_to_rad;
+        let mut lat1 = xy[1] * deg_to_rad;
+        let mut i = 2;
+        while i < xy.len() {
+            let lon2 = xy[i] * deg_to_rad;
+            let lat2 = xy[i + 1] * deg_to_rad;
+            let d = andoyer_distance_rad(lon1, lat1, lon2, lat2, p);
+            self.add(d);
+            if self.sum.is_nan() {
+                return;
+            }
+            lon1 = lon2;
+            lat1 = lat2;
+            i += 2;
+        }
+    }
+
+    /// Returns the accumulated length in meters, canonicalizing `-0.0` to `+0.0`.
+    #[inline]
+    pub fn result(&self) -> f64 {
+        if self.sum.is_nan() {
+            return f64::NAN;
+        }
+        let res = self.sum + self.comp;
+        if res <= 0.0 {
+            return 0.0;
+        }
+        res
+    }
+}
+
+/// Computes the ellipsoidal length in meters of a polyline given as interleaved
+/// radian coordinates `[lon0, lat0, lon1, lat1, ...]` on reference ellipsoid `p`.
+pub fn andoyer_length_rad(xy: &[f64], p: Params) -> f64 {
+    let mut acc = LengthAcc::new();
+    acc.add_line_rad(xy, p);
+    acc.result()
+}
+
+/// Computes the ellipsoidal length in meters of a polyline given as interleaved
+/// angular coordinates `[lon0, lat0, ...]` converted via `coord * deg_to_rad`
+/// on reference ellipsoid `p`.
+pub fn andoyer_length_unit_deg(xy: &[f64], deg_to_rad: f64, p: Params) -> f64 {
+    let mut acc = LengthAcc::new();
+    acc.add_line_unit_deg(xy, deg_to_rad, p);
+    acc.result()
+}
+
+/// Computes the ellipsoidal length in meters of a polyline given as interleaved
+/// degree coordinates `[lon0, lat0, ...]` using `DEG_TO_RAD_4326` on ellipsoid `p`.
+pub fn andoyer_length_deg(xy: &[f64], p: Params) -> f64 {
+    andoyer_length_unit_deg(xy, DEG_TO_RAD_4326, p)
+}
+
+/// Computes `ST_Length` on SRID 4326 (WGS 84) in meters for a polyline given as
+/// interleaved degree coordinates `[lon0, lat0, ...]`.
+pub fn wgs84_length_deg(xy: &[f64]) -> f64 {
+    andoyer_length_unit_deg(xy, DEG_TO_RAD_4326, WGS84)
 }

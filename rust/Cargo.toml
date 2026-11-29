@@ -1,9 +1,9 @@
 [workspace]
-members = [".", "crmath-core"]
+members = [".", "crmath-core", "tidb-geo-c"]
 
 [package]
 name = "tidb-geo"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 license = "Apache-2.0"
 description = "Deterministic, bit-identical geospatial kernels for TiDB and TiKV coprocessor pushdown"

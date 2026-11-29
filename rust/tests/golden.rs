@@ -190,7 +190,9 @@ fn cross_language_100k_bit_hashes_match_go() {
     let mut hs4 = Fnv1a64::new();
     let mut ha = Fnv1a64::new();
     let mut hz = Fnv1a64::new();
+    let mut hl = Fnv1a64::new();
     let mut hw = Fnv1a64::new();
+    let mut line_buf = [0.0f64; 20];
 
     let mut rng = SplitMix64 {
         state: 0x2026_1129_71db_6e00,
@@ -213,6 +215,16 @@ fn cross_language_100k_bit_hashes_match_go() {
         let az = ellipsoid::azimuth_deg(lon1, lat1, lon2, lat2);
         hz.write(&canon_bits(az).to_le_bytes());
 
+        if i < 10_000 {
+            let n_pts = 2 + (i % 9);
+            for j in 0..n_pts {
+                line_buf[2 * j] = (rng.next_unit() * 2.0 - 1.0) * 180.0;
+                line_buf[2 * j + 1] = (rng.next_unit() * 2.0 - 1.0) * 90.0;
+            }
+            let d_len = ellipsoid::wgs84_length_deg(&line_buf[..2 * n_pts]);
+            hl.write(&canon_bits(d_len).to_le_bytes());
+        }
+
         if i < 2000 {
             let st = wkb::encode_stored_point(wkb::Point {
                 srid: 4326,
@@ -228,6 +240,7 @@ fn cross_language_100k_bit_hashes_match_go() {
     let got_s4 = hs4.finish();
     let got_a = ha.finish();
     let got_z = hz.finish();
+    let got_l = hl.finish();
     let got_w = hw.finish();
 
     assert_eq!(
@@ -240,7 +253,126 @@ fn cross_language_100k_bit_hashes_match_go() {
     );
     assert_eq!(got_a, want["andoyer_100k"], "andoyer_100k hash mismatch");
     assert_eq!(got_z, want["azimuth_100k"], "azimuth_100k hash mismatch");
+    assert_eq!(got_l, want["length_10k"], "length_10k hash mismatch");
     assert_eq!(got_w, want["wkb_2k"], "wkb_2k hash mismatch");
+}
+
+fn ulp_diff(a: f64, b: f64) -> u64 {
+    if a.is_nan() && b.is_nan() {
+        return 0;
+    }
+    if a == 0.0 && b == 0.0 {
+        return 0;
+    }
+    let ua = a.to_bits();
+    let ub = b.to_bits();
+    if (ua >> 63) != (ub >> 63) {
+        return u64::MAX;
+    }
+    ua.abs_diff(ub)
+}
+
+fn parse_hex_f64(s: &str) -> f64 {
+    f64::from_bits(u64::from_str_radix(s, 16).unwrap())
+}
+
+fn parse_coords_hex(s: &str) -> Vec<f64> {
+    s.split(',').map(parse_hex_f64).collect()
+}
+
+#[test]
+fn mysql_9_7_reference_vectors_match() {
+    let content = fs::read_to_string(testdata_path("mysql_9_7_reference.tsv")).unwrap();
+    let mut total = 0usize;
+    let mut bit_exact = 0usize;
+    let mut max_ulp = 0u64;
+
+    for line in content.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let cols: Vec<&str> = line.split('\t').collect();
+        assert_eq!(cols.len(), 10);
+        let kind = cols[0];
+        let label = cols[1];
+        let a = parse_hex_f64(cols[3]);
+        let inv_f = parse_hex_f64(cols[4]);
+        let unit = parse_hex_f64(cols[5]);
+        let radius = parse_hex_f64(cols[6]);
+        let want = parse_hex_f64(cols[8]);
+
+        let got = match kind {
+            "sphere_srid0" => {
+                let xy = parse_coords_hex(cols[7]);
+                sphere::distance_srid0_deg(xy[0], xy[1], xy[2], xy[3], radius)
+            }
+            "sphere_4326" => {
+                let xy = parse_coords_hex(cols[7]);
+                sphere::distance_wgs84_deg(xy[0], xy[1], xy[2], xy[3])
+            }
+            "andoyer_dist" => {
+                let xy = parse_coords_hex(cols[7]);
+                let p = ellipsoid::Params::new(a, inv_f);
+                ellipsoid::andoyer_distance_unit_deg(xy[0], xy[1], xy[2], xy[3], unit, p)
+            }
+            "andoyer_len" => {
+                let xy = parse_coords_hex(cols[7]);
+                let p = ellipsoid::Params::new(a, inv_f);
+                ellipsoid::andoyer_length_unit_deg(&xy, unit, p)
+            }
+            "andoyer_mlen" => {
+                let p = ellipsoid::Params::new(a, inv_f);
+                let mut acc = ellipsoid::LengthAcc::new();
+                for part in cols[7].split('|') {
+                    let xy = parse_coords_hex(part);
+                    acc.add_line_unit_deg(&xy, unit, p);
+                }
+                acc.result()
+            }
+            other => panic!("unknown kind: {other}"),
+        };
+
+        let u = ulp_diff(got, want);
+        total += 1;
+        if u == 0 {
+            bit_exact += 1;
+        }
+        if u > max_ulp {
+            max_ulp = u;
+        }
+        if kind == "sphere_srid0" || kind == "sphere_4326" {
+            assert!(
+                u <= 2,
+                "{kind}/{label}: got={:016x} ({got}), mysql={:016x} ({want}), ulp_diff={u}",
+                got.to_bits(),
+                want.to_bits()
+            );
+        } else {
+            let rel = if want != 0.0 {
+                (got - want).abs() / want.abs()
+            } else if got != 0.0 {
+                f64::INFINITY
+            } else {
+                0.0
+            };
+            assert!(
+                u <= 2 || rel <= 1e-9,
+                "{kind}/{label}: got={:016x} ({got}), mysql={:016x} ({want}), rel={rel:.3e}, ulp_diff={u}",
+                got.to_bits(),
+                want.to_bits()
+            );
+        }
+    }
+    assert!(total >= 70);
+    assert!(
+        bit_exact * 10 >= total * 9,
+        "expected >= 90% bit-identical with MySQL 9.7.2, got {bit_exact}/{total}"
+    );
+    println!(
+        "Rust vs MySQL 9.7.2: {bit_exact}/{total} bit-identical ({:.1}%), max ULP diff = {max_ulp}",
+        100.0 * (bit_exact as f64) / (total as f64)
+    );
 }
 
 #[test]

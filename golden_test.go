@@ -46,16 +46,18 @@ func canonBits(x float64) uint64 {
 
 // computeCrossLangHash evaluates 100,000 deterministic coordinate pairs across
 // sphere SRID 0, sphere WGS84 (SRID 4326), Boost Andoyer WGS84, spherical
-// azimuth, and WKB stored/MySQL round-trips. Both Go and Rust must produce
-// identical hashes.
-func computeCrossLangHash() (hSph0, hSph4326, hAndoyer, hAzimuth, hWKB uint64) {
+// azimuth, 10,000 multi-vertex polylines for WGS84 ST_Length, and WKB
+// stored/MySQL round-trips. Both Go and Rust must produce identical hashes.
+func computeCrossLangHash() (hSph0, hSph4326, hAndoyer, hAzimuth, hLength, hWKB uint64) {
 	hs0 := fnv.New64a()
 	hs4 := fnv.New64a()
 	ha := fnv.New64a()
 	hz := fnv.New64a()
+	hl := fnv.New64a()
 	hw := fnv.New64a()
 	var b8 [8]byte
 	var buf [wkb.StoredPointSize]byte
+	var lineBuf [20]float64
 
 	rng := splitMix64{state: 0x2026112971db6e00}
 	const N = 100000
@@ -81,6 +83,17 @@ func computeCrossLangHash() (hSph0, hSph4326, hAndoyer, hAzimuth, hWKB uint64) {
 		binary.LittleEndian.PutUint64(b8[:], canonBits(az))
 		hz.Write(b8[:])
 
+		if i < 10000 {
+			nPts := 2 + (i % 9) // 2..10 vertices
+			for j := 0; j < nPts; j++ {
+				lineBuf[2*j] = (rng.nextUnit()*2.0 - 1.0) * 180.0
+				lineBuf[2*j+1] = (rng.nextUnit()*2.0 - 1.0) * 90.0
+			}
+			dLen := ellipsoid.WGS84LengthDeg(lineBuf[:2*nPts])
+			binary.LittleEndian.PutUint64(b8[:], canonBits(dLen))
+			hl.Write(b8[:])
+		}
+
 		if i < 2000 {
 			st, err := wkb.AppendStoredPoint(buf[:0], wkb.Point{SRID: 4326, X: lon1, Y: lat1})
 			if err != nil {
@@ -89,7 +102,7 @@ func computeCrossLangHash() (hSph0, hSph4326, hAndoyer, hAzimuth, hWKB uint64) {
 			hw.Write(st)
 		}
 	}
-	return hs0.Sum64(), hs4.Sum64(), ha.Sum64(), hz.Sum64(), hw.Sum64()
+	return hs0.Sum64(), hs4.Sum64(), ha.Sum64(), hz.Sum64(), hl.Sum64(), hw.Sum64()
 }
 
 type geoCase struct {
@@ -162,9 +175,9 @@ func TestGoldenGeoAndCrossLangHash(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		hs0, hs4, ha, hz, hw := computeCrossLangHash()
-		hContent := fmt.Sprintf("# name\tfnv1a_64_hex\nsphere_srid0_100k\t%016x\nsphere_wgs84_100k\t%016x\nandoyer_100k\t%016x\nazimuth_100k\t%016x\nwkb_2k\t%016x\n",
-			hs0, hs4, ha, hz, hw)
+		hs0, hs4, ha, hz, hl, hw := computeCrossLangHash()
+		hContent := fmt.Sprintf("# name\tfnv1a_64_hex\nsphere_srid0_100k\t%016x\nsphere_wgs84_100k\t%016x\nandoyer_100k\t%016x\nazimuth_100k\t%016x\nlength_10k\t%016x\nwkb_2k\t%016x\n",
+			hs0, hs4, ha, hz, hl, hw)
 		if err := os.WriteFile(hashPath, []byte(hContent), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -191,7 +204,7 @@ func TestGoldenGeoAndCrossLangHash(t *testing.T) {
 		if err := os.WriteFile(wkbPath, []byte(wb.String()), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		t.Logf("updated golden files: sph0=%016x sph4326=%016x andoyer=%016x azimuth=%016x wkb=%016x", hs0, hs4, ha, hz, hw)
+		t.Logf("updated golden files: sph0=%016x sph4326=%016x andoyer=%016x azimuth=%016x length=%016x wkb=%016x", hs0, hs4, ha, hz, hl, hw)
 	}
 
 	// Verify golden_geo.tsv
@@ -265,7 +278,7 @@ func TestGoldenGeoAndCrossLangHash(t *testing.T) {
 		}
 		wantHashes[cols[0]] = v
 	}
-	hs0, hs4, ha, hz, hw := computeCrossLangHash()
+	hs0, hs4, ha, hz, hl, hw := computeCrossLangHash()
 	if hs0 != wantHashes["sphere_srid0_100k"] {
 		t.Errorf("sphere_srid0_100k hash: got %016x, want %016x", hs0, wantHashes["sphere_srid0_100k"])
 	}
@@ -277,6 +290,9 @@ func TestGoldenGeoAndCrossLangHash(t *testing.T) {
 	}
 	if hz != wantHashes["azimuth_100k"] {
 		t.Errorf("azimuth_100k hash: got %016x, want %016x", hz, wantHashes["azimuth_100k"])
+	}
+	if hl != wantHashes["length_10k"] {
+		t.Errorf("length_10k hash: got %016x, want %016x", hl, wantHashes["length_10k"])
 	}
 	if hw != wantHashes["wkb_2k"] {
 		t.Errorf("wkb_2k hash: got %016x, want %016x", hw, wantHashes["wkb_2k"])

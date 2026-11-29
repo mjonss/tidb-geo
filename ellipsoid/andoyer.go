@@ -87,11 +87,14 @@ func AndoyerDistanceRad(lon1, lat1, lon2, lat2 float64, p Params) float64 {
 	oneMinusCosD := 1.0 - cosD
 	onePlusCosD := 1.0 + cosD
 
+	// Boost.Geometry uses math::equals(x, 0) with machine epsilon (2^-52).
+	// Using == 0.0 instead lets 1 + cosD = 2^-52 near antipodes blow up G*L.
+	const eps = 0x1p-52
 	var h, g float64
-	if oneMinusCosD != 0.0 {
+	if oneMinusCosD > eps {
 		h = (d + threeSinD) / oneMinusCosD
 	}
-	if onePlusCosD != 0.0 {
+	if onePlusCosD > eps {
 		g = (d - threeSinD) / onePlusCosD
 	}
 
