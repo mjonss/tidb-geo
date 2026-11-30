@@ -120,14 +120,14 @@ func TestMySQL97ReferenceVectors(t *testing.T) {
 		if u > maxULP {
 			maxULP = u
 		}
-		if kind == "sphere_srid0" || kind == "sphere_4326" {
+		if kind == "sphere_srid0" || kind == "sphere_4326" || kind == "andoyer_dist" {
 			if u > 2 {
 				t.Errorf("%s/%s: got=%016x (%.17g), mysql=%016x (%.17g), ulp_diff=%d",
 					kind, label, math.Float64bits(got), got, math.Float64bits(want), want, u)
 			}
 		} else {
-			// Boost's acos Andoyer amplifies 1 ULP from glibc trig on ~1m segments
-			// and uses a separate meridian path for exact dlon == 0; check relative error <= 1e-9.
+			// On multi-segment ~1m polylines, 1 ULP in glibc trig amplifies inside
+			// Boost's acos(cos_d); check relative error <= 1e-9.
 			rel := 0.0
 			if want != 0 {
 				rel = math.Abs(got-want) / math.Abs(want)
@@ -143,11 +143,11 @@ func TestMySQL97ReferenceVectors(t *testing.T) {
 	if err := sc.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if total < 70 {
-		t.Fatalf("expected >= 70 MySQL reference vectors, got %d", total)
+	if total < 95 {
+		t.Fatalf("expected >= 95 MySQL reference vectors, got %d", total)
 	}
-	if bitExact*10 < total*9 {
-		t.Errorf("expected >= 90%% bit-identical with MySQL 9.7.2, got %d/%d", bitExact, total)
+	if bitExact*100 < total*95 {
+		t.Errorf("expected >= 95%% bit-identical with MySQL 9.7.2, got %d/%d", bitExact, total)
 	}
 	t.Logf("MySQL 9.7.2 reference vectors: %d/%d bit-identical (%.1f%%), max ULP diff = %d",
 		bitExact, total, 100.0*float64(bitExact)/float64(total), maxULP)

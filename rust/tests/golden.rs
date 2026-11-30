@@ -341,7 +341,7 @@ fn mysql_9_7_reference_vectors_match() {
         if u > max_ulp {
             max_ulp = u;
         }
-        if kind == "sphere_srid0" || kind == "sphere_4326" {
+        if kind == "sphere_srid0" || kind == "sphere_4326" || kind == "andoyer_dist" {
             assert!(
                 u <= 2,
                 "{kind}/{label}: got={:016x} ({got}), mysql={:016x} ({want}), ulp_diff={u}",
@@ -364,10 +364,10 @@ fn mysql_9_7_reference_vectors_match() {
             );
         }
     }
-    assert!(total >= 70);
+    assert!(total >= 95);
     assert!(
-        bit_exact * 10 >= total * 9,
-        "expected >= 90% bit-identical with MySQL 9.7.2, got {bit_exact}/{total}"
+        bit_exact * 100 >= total * 95,
+        "expected >= 95% bit-identical with MySQL 9.7.2, got {bit_exact}/{total}"
     );
     println!(
         "Rust vs MySQL 9.7.2: {bit_exact}/{total} bit-identical ({:.1}%), max ULP diff = {max_ulp}",

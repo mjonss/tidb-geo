@@ -125,6 +125,7 @@ var curatedGeoCases = []geoCase{
 	{"near_north_pole", 10.0, 89.9999, -170.0, 89.9999},
 	{"tiny_sep_1e-9", 18.0, 59.0, 18.0 + 1e-9, 59.0 + 1e-9},
 	{"tiny_sep_1e-13", 18.0, 59.0, 18.0 + 1e-13, 59.0},
+	{"near_1ulp_large_lon", -122.4194, 37.7749, math.Nextafter(-122.4194, 180.0), math.Nextafter(37.7749, 90.0)},
 	{"due_north", 10.0, 20.0, 10.0, 30.0},
 	{"due_south", 10.0, 30.0, 10.0, 20.0},
 	{"due_east_eq", 10.0, 0.0, 20.0, 0.0},

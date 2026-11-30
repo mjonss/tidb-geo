@@ -1,7 +1,11 @@
 // Package ellipsoid implements deterministic, bit-identical ellipsoidal
-// distance (Boost.Geometry / MySQL Andoyer formulation) and spherical forward
-// azimuth kernels backed by correctly rounded math (crmath) and unfused
-// IEEE 754 binary64 arithmetic.
+// distance (Boost.Geometry / MySQL Andoyer + Order-1 meridian formulation) and
+// spherical forward azimuth kernels backed by correctly rounded math (crmath)
+// and unfused IEEE 754 binary64 arithmetic.
+//
+// The geographic distance control flow, epsilon guard, and Order-1 meridian
+// arc formulation follow Boost.Geometry 1.77 (Boost Software License 1.0; see
+// NOTICE and THIRD_PARTY_LICENSES).
 package ellipsoid
 
 import (
@@ -13,6 +17,8 @@ import (
 const (
 	// Pi is the correctly rounded binary64 value of pi.
 	Pi float64 = 0x1.921fb54442d18p+1
+	// HalfPi is the correctly rounded binary64 value of pi/2.
+	HalfPi float64 = 0x1.921fb54442d18p+0
 	// TwoPi is the correctly rounded binary64 value of 2*pi.
 	TwoPi float64 = 0x1.921fb54442d18p+2
 	// DegToRad4326 is MySQL's EPSG:4326 angular unit conversion factor
@@ -47,10 +53,53 @@ var WGS84 = Params{
 	F: 0x1.b775a84f3e172p-9,
 }
 
+// fpEquals matches Boost.Geometry's math::equals(a, b) with default policy:
+// |a - b| <= 2^-52 * max(|a|, |b|, 1.0) for finite inputs.
+func fpEquals(a, b float64) bool {
+	if a == b {
+		return true
+	}
+	if math.IsNaN(a) || math.IsNaN(b) || math.IsInf(a, 0) || math.IsInf(b, 0) {
+		return false
+	}
+	m := math.Abs(a)
+	if ab := math.Abs(b); ab > m {
+		m = ab
+	}
+	if 1.0 > m {
+		m = 1.0
+	}
+	return math.Abs(a-b) <= float64(0x1p-52*m)
+}
+
+// normalizeLongitudeRad reduces a longitude difference in radians into (-Pi, Pi].
+func normalizeLongitudeRad(d float64) float64 {
+	if d > Pi || d <= -Pi {
+		d = math.Mod(d, TwoPi)
+		if d > Pi {
+			d = d - TwoPi
+		} else if d <= -Pi {
+			d = d + TwoPi
+		}
+	}
+	return d
+}
+
+// meridianArcOrder1 computes the Order-1 meridian arc length from the equator
+// to latitude lat (radians) on ellipsoid p, matching Boost.Geometry's
+// meridian_inverse<double, 1>.
+func meridianArcOrder1(lat float64, p Params) float64 {
+	n := p.F / (2.0 - p.F)
+	m := p.A / (1.0 + n)
+	c2 := float64(-1.5 * n)
+	return float64(m * (lat + float64(c2*crmath.Sin(float64(2.0*lat)))))
+}
+
 // AndoyerDistanceRad computes the ellipsoidal surface distance in meters
 // between (lon1, lat1) and (lon2, lat2) in radians using Boost.Geometry 1.77's
-// acos Andoyer formulation (as used by MySQL ST_Distance on geographic SRS)
-// with unfused IEEE 754 arithmetic and correctly rounded trig.
+// geographic distance strategy (Order-1 meridian arc for same/opposite
+// meridians, falling through to the acos Andoyer formulation) with unfused
+// IEEE 754 arithmetic and correctly rounded trig.
 func AndoyerDistanceRad(lon1, lat1, lon2, lat2 float64, p Params) float64 {
 	if math.IsNaN(lon1) || math.IsNaN(lat1) || math.IsNaN(lon2) || math.IsNaN(lat2) ||
 		math.IsNaN(p.A) || math.IsNaN(p.F) {
@@ -60,6 +109,39 @@ func AndoyerDistanceRad(lon1, lat1, lon2, lat2 float64, p Params) float64 {
 		return math.NaN()
 	}
 	if lon1 == lon2 && lat1 == lat2 {
+		return 0.0
+	}
+
+	// Boost.Geometry strategy::distance::geographic checks meridian_inverse
+	// (Order 1 for Andoyer) before falling through to andoyer_inverse.
+	diff := normalizeLongitudeRad(lon2 - lon1)
+	loLat, hiLat := lat1, lat2
+	if loLat > hiLat {
+		loLat, hiLat = hiLat, loLat
+	}
+	if fpEquals(diff, 0.0) || (fpEquals(hiLat, HalfPi) && fpEquals(loLat, -HalfPi)) {
+		res := math.Abs(meridianArcOrder1(hiLat, p) - meridianArcOrder1(loLat, p))
+		if res <= 0.0 {
+			return 0.0
+		}
+		return res
+	}
+	if fpEquals(math.Abs(diff), Pi) {
+		latSign := 1.0
+		if loLat+hiLat < 0.0 {
+			latSign = -1.0
+		}
+		poleTerm := float64(float64(latSign*2.0) * meridianArcOrder1(HalfPi, p))
+		res := math.Abs((poleTerm - meridianArcOrder1(loLat, p)) - meridianArcOrder1(hiLat, p))
+		if res <= 0.0 {
+			return 0.0
+		}
+		return res
+	}
+
+	// Boost.Geometry andoyer_inverse near-identical guard: avoids acos(1 - eps)
+	// returning up to ~13.5 cm of cancellation noise on 1-2 ULP pairs.
+	if fpEquals(lon1, lon2) && fpEquals(lat1, lat2) {
 		return 0.0
 	}
 

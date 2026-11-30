@@ -27,8 +27,8 @@ Both implementations use correctly rounded (0.5 ULP RN) transcendental math pinn
 
 - **`ST_Distance_Sphere` (SRID 0):** converts degrees with `(deg * Pi) / 180.0` and defaults to `6370986.0` m.
 - **`ST_Distance_Sphere` (SRID 4326 / WGS 84):** uses MySQL's EPSG:4326 degree unit (`0.017453292519943278`) and WGS 84 mean radius `(2*a + b) / 3 = 6371008.771415059` m.
-- **`ST_Distance` & `ST_Length` (geographic ellipsoids, e.g. SRID 4326, 4267, 4807):** uses Boost.Geometry 1.77's `acos` Andoyer formulation with `b = a * (1 - 1/invF)`, `f = (a - b) / a`, Boost's `2^-52` near-antipode epsilon guard, and arbitrary ellipsoid/angular-unit parameters (`WGS84DistanceDeg` / `WGS84LengthDeg` as convenience wrappers for SRID 4326). `ST_Length` uses Neumaier compensated summation (`LengthAcc`, ~106-bit precision) so results are deterministic across platforms while matching Boost's `long double` accumulator.
-- **MySQL 9.7.2 reference verification:** `testdata/mysql_9_7_reference.tsv` contains 78 vectors measured directly from MySQL 9.7.2 (exact IEEE 754 bits extracted via WKB), tested in Go, Rust, and C (71/78 bit-identical; the remaining 7 differ by `1e-15` to `3.3e-10` relative error from host glibc `libm` trig and Boost's `dlon == 0` meridian path).
+- **`ST_Distance` & `ST_Length` (geographic ellipsoids, e.g. SRID 4326, 4267, 4807):** uses Boost.Geometry 1.77's geographic strategy: Order-1 meridian-arc path for same/opposite meridians, `math::equals` (`2^-52 * max(|a|, |b|, 1.0)`) near-identical guard, and the `acos` Andoyer formulation with `b = a * (1 - 1/invF)`, `f = (a - b) / a`, `2^-52` near-antipode guard, and arbitrary ellipsoid/angular-unit parameters (`WGS84DistanceDeg` / `WGS84LengthDeg` as convenience wrappers for SRID 4326). `ST_Length` uses Neumaier compensated summation (`LengthAcc`, ~106-bit precision) so results are deterministic across platforms while matching Boost's `long double` accumulator.
+- **MySQL 9.7.2 reference verification:** `testdata/mysql_9_7_reference.tsv` contains 98 vectors measured directly from MySQL 9.7.2 (exact IEEE 754 bits extracted via WKB), tested in Go, Rust, and C (96/98 = 98.0% bit-identical, including 100% of all sphere, meridian, 1–2 ULP, and point-to-point Andoyer vectors; the remaining 2 are 50-segment `1e-5°` mixed-scale lines where 1 ULP from host glibc `libm` trig amplifies inside `acos`).
 
 ### Why `rust/crmath-core` Vendors CORE-MATH `b464d7d` Directly
 
@@ -66,4 +66,4 @@ cc -std=c99 -O2 -Wall -Wextra -Werror -Iinclude c/test_c_abi.c rust/target/relea
 
 ## License
 
-Apache License 2.0 (see [LICENSE](LICENSE)). The vendored CORE-MATH sources in `rust/crmath-core` are MIT-licensed (see [rust/crmath-core/LICENSE](rust/crmath-core/LICENSE)).
+Apache License 2.0 (see [LICENSE](LICENSE) and [NOTICE](NOTICE)). Third-party attributions for Boost.Geometry 1.77 (BSL-1.0) and vendored CORE-MATH sources in `rust/crmath-core` (MIT) are listed in [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES) and [rust/crmath-core/LICENSE](rust/crmath-core/LICENSE). No MySQL (GPLv2) source code is used.

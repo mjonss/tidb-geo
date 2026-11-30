@@ -269,7 +269,8 @@ static void check_mysql_reference(const char *path) {
         total++;
         if (u == 0) exact++;
         if (u > max_ulp) max_ulp = u;
-        if (strcmp(kind, "sphere_srid0") == 0 || strcmp(kind, "sphere_4326") == 0) {
+        if (strcmp(kind, "sphere_srid0") == 0 || strcmp(kind, "sphere_4326") == 0 ||
+            strcmp(kind, "andoyer_dist") == 0) {
             if (u > 2) {
                 fprintf(stderr, "mysql_ref %s/%s: got=%016" PRIx64 " mysql=%016" PRIx64 " ulp=%" PRIu64 "\n",
                         kind, label, f64_to_bits(got), f64_to_bits(want), u);
@@ -285,8 +286,8 @@ static void check_mysql_reference(const char *path) {
         }
     }
     fclose(fp);
-    if (total < 70 || exact * 10 < total * 9) {
-        fprintf(stderr, "mysql_ref expected >=90%% bit-identical, got %d/%d\n", exact, total);
+    if (total < 95 || exact * 100 < total * 95) {
+        fprintf(stderr, "mysql_ref expected >=95%% bit-identical, got %d/%d\n", exact, total);
         exit(1);
     }
     printf("C ABI vs MySQL 9.7.2: %d/%d bit-identical (%.1f%%), max ULP diff = %" PRIu64 "\n",

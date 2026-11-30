@@ -1,8 +1,15 @@
-//! Deterministic ellipsoidal distance (Boost.Geometry / MySQL Andoyer
-//! formulation) and spherical forward azimuth backed by CORE-MATH.
+//! Deterministic ellipsoidal distance (Boost.Geometry / MySQL Andoyer +
+//! Order-1 meridian formulation) and spherical forward azimuth backed by
+//! CORE-MATH.
+//!
+//! The geographic distance control flow, epsilon guard, and Order-1 meridian
+//! arc formulation follow Boost.Geometry 1.77 (Boost Software License 1.0; see
+//! `../../NOTICE` and `../../THIRD_PARTY_LICENSES`).
 
 /// Correctly rounded binary64 value of `pi`.
 pub const PI: f64 = f64::from_bits(0x4009_21fb_5444_2d18);
+/// Correctly rounded binary64 value of `pi/2`.
+pub const HALF_PI: f64 = f64::from_bits(0x3ff9_21fb_5444_2d18);
 /// Correctly rounded binary64 value of `2*pi`.
 pub const TWO_PI: f64 = f64::from_bits(0x4019_21fb_5444_2d18);
 /// MySQL EPSG:4326 angular unit conversion factor
@@ -39,10 +46,56 @@ pub const WGS84: Params = Params {
     f: f64::from_bits(0x3f6b_775a_84f3_e172),
 };
 
+/// Matches Boost.Geometry's `math::equals(a, b)` with default policy:
+/// `|a - b| <= 2^-52 * max(|a|, |b|, 1.0)` for finite inputs.
+#[inline]
+fn fp_equals(a: f64, b: f64) -> bool {
+    if a == b {
+        return true;
+    }
+    if !a.is_finite() || !b.is_finite() {
+        return false;
+    }
+    let mut m = a.abs();
+    let ab = b.abs();
+    if ab > m {
+        m = ab;
+    }
+    if 1.0 > m {
+        m = 1.0;
+    }
+    (a - b).abs() <= (f64::EPSILON * m)
+}
+
+/// Reduces a longitude difference in radians into `(-PI, PI]`.
+#[inline]
+fn normalize_longitude_rad(mut d: f64) -> f64 {
+    if d > PI || d <= -PI {
+        d %= TWO_PI;
+        if d > PI {
+            d -= TWO_PI;
+        } else if d <= -PI {
+            d += TWO_PI;
+        }
+    }
+    d
+}
+
+/// Computes the Order-1 meridian arc length from the equator to latitude `lat`
+/// (in radians) on ellipsoid `p`, matching Boost.Geometry's `meridian_inverse<double, 1>`.
+#[inline]
+fn meridian_arc_order1(lat: f64, p: Params) -> f64 {
+    let n = p.f / (2.0 - p.f);
+    let m = p.a / (1.0 + n);
+    let c2 = -1.5 * n;
+    m * (lat + (c2 * crmath_core::sin(2.0 * lat)))
+}
+
 /// Computes ellipsoidal surface distance in meters between `(lon1, lat1)` and
-/// `(lon2, lat2)` in radians using Boost.Geometry 1.77's `acos` Andoyer
-/// formulation (as used by MySQL `ST_Distance` on geographic SRS) with unfused
-/// IEEE 754 arithmetic and correctly rounded trig.
+/// `(lon2, lat2)` in radians using Boost.Geometry 1.77's geographic distance
+/// strategy (Order-1 meridian arc for same/opposite meridians, falling through
+/// to the `acos` Andoyer formulation) with unfused IEEE 754 arithmetic and
+/// correctly rounded trig.
 pub fn andoyer_distance_rad(lon1: f64, lat1: f64, lon2: f64, lat2: f64, p: Params) -> f64 {
     if lon1.is_nan()
         || lat1.is_nan()
@@ -57,6 +110,38 @@ pub fn andoyer_distance_rad(lon1: f64, lat1: f64, lon2: f64, lat2: f64, p: Param
         return f64::NAN;
     }
     if lon1 == lon2 && lat1 == lat2 {
+        return 0.0;
+    }
+
+    // Boost.Geometry strategy::distance::geographic checks meridian_inverse
+    // (Order 1 for Andoyer) before falling through to andoyer_inverse.
+    let diff = normalize_longitude_rad(lon2 - lon1);
+    let (lo_lat, hi_lat) = if lat1 > lat2 {
+        (lat2, lat1)
+    } else {
+        (lat1, lat2)
+    };
+    if fp_equals(diff, 0.0) || (fp_equals(hi_lat, HALF_PI) && fp_equals(lo_lat, -HALF_PI)) {
+        let res = (meridian_arc_order1(hi_lat, p) - meridian_arc_order1(lo_lat, p)).abs();
+        if res <= 0.0 {
+            return 0.0;
+        }
+        return res;
+    }
+    if fp_equals(diff.abs(), PI) {
+        let lat_sign = if lo_lat + hi_lat < 0.0 { -1.0 } else { 1.0 };
+        let pole_term = (lat_sign * 2.0) * meridian_arc_order1(HALF_PI, p);
+        let res = ((pole_term - meridian_arc_order1(lo_lat, p)) - meridian_arc_order1(hi_lat, p))
+            .abs();
+        if res <= 0.0 {
+            return 0.0;
+        }
+        return res;
+    }
+
+    // Boost.Geometry andoyer_inverse near-identical guard: avoids acos(1 - eps)
+    // returning up to ~13.5 cm of cancellation noise on 1-2 ULP pairs.
+    if fp_equals(lon1, lon2) && fp_equals(lat1, lat2) {
         return 0.0;
     }
 

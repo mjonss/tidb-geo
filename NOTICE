@@ -1,0 +1,33 @@
+tidb-geo
+Copyright 2026 Mattias Jonsson
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This repository incorporates or adapts algorithms and source code from the
+following third-party open-source projects (see THIRD_PARTY_LICENSES for full
+license texts):
+
+1. Boost.Geometry (Boost 1.77.0) — Boost Software License, Version 1.0 (BSL-1.0)
+   The geographic distance dispatch, Order-1 meridian arc formulation, Andoyer
+   inverse edge-case guards, and floating-point equality tolerance in
+   ellipsoid/andoyer.go and rust/src/ellipsoid.rs follow Boost.Geometry 1.77
+   (boost/geometry/strategies/geographic/distance.hpp,
+   boost/geometry/formulas/andoyer_inverse.hpp,
+   boost/geometry/formulas/meridian_inverse.hpp, and
+   boost/geometry/util/math.hpp).
+   Copyright (c) 2007-2016 Barend Gehrels, Amsterdam, the Netherlands.
+   Copyright (c) 2014-2020 Oracle and/or its affiliates.
+   Copyright (c) 2018 Adam Wulkiewicz, Lodz, Poland.
+
+2. CORE-MATH (commit b464d7d) — MIT License
+   Vendored binary64 C sources in rust/crmath-core/vendor/ (see also
+   rust/crmath-core/LICENSE).
+   Copyright (c) 2022-2026 Alexei Sibidanov <sibid@uvic.ca>
+   Copyright (c) 2022-2026 Paul Zimmermann
+   Copyright (c) 2022-2026 INRIA and CERN
+   Copyright (c) 2022-2025 Tom Hubrecht
+   Copyright (c) 2022-2025 Stéphane Glondu
+
+Note: No MySQL (GPLv2) source code is included or adapted in this repository.
+Compatibility with MySQL 9.7.2 is achieved by following Boost.Geometry (BSL-1.0),
+public EPSG/OGC SRS constants, and black-box SQL verification vectors.
