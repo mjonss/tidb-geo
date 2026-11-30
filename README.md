@@ -8,7 +8,7 @@ Both implementations use correctly rounded (0.5 ULP RN) transcendental math pinn
 
 ```text
 .
-├── go.mod                 # module github.com/mjonss/tidb-geo (uses github.com/mjonss/crmath v0.1.1)
+├── go.mod                 # module github.com/mjonss/tidb-geo (uses github.com/mjonss/crmath v0.1.2)
 ├── wkb/                   # 0-alloc 2D Point codecs (TiDB stored v1, MySQL wire, OGC WKB)
 ├── sphere/                # ST_Distance_Sphere for SRID 0 and SRID 4326 (unfused Haversine + crmath)
 ├── ellipsoid/             # Parameterized Boost.Geometry Andoyer distance, ST_Length & spherical azimuth

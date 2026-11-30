@@ -6,7 +6,7 @@ This document defines the exact binary formats, IEEE 754 constants, evaluation o
 
 All transcendental calls must be correctly rounded to 0.5 ULP under IEEE 754 round-to-nearest-even (`RN`), pinned to the exact same upstream **CORE-MATH commit `b464d7d`**:
 
-- **Go:** [`github.com/mjonss/crmath`](https://github.com/mjonss/crmath) (`v0.1.1`, pure-Go port of CORE-MATH `b464d7d`, `CGO_ENABLED=0`)
+- **Go:** [`github.com/mjonss/crmath`](https://github.com/mjonss/crmath) (`v0.1.2`, pure-Go port of CORE-MATH `b464d7d`, `CGO_ENABLED=0`, 0 heap allocations on all paths)
 - **Rust:** `rust/crmath-core` (workspace crate vendoring CORE-MATH `b464d7d` C sources compiled with `-O2 -ffp-contract=off -fno-math-errno`, no `-march=native`, and zero `printf`/`exit(1)` calls; extreme 151-bit-tie `atan2` inputs dispatch to a 512-bit pure-Rust fallback matching Go `crmath.Atan2` bit-for-bit)
 
 ## 2. Unfused Outer Arithmetic
