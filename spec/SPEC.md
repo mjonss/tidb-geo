@@ -17,11 +17,11 @@ All composite formulas outside elementary functions must use unfused IEEE 754 bi
 - **Rust:** Uses standard Rust `*` / `+` / `-` (never `mul_add`) with default IEEE rounding.
 - **C++ (future TiFlash):** Compile scalar geospatial kernels with `-ffp-contract=off`.
 
-**Rationale:** Elementary math (`crmath` / `crmath-core`) requires explicit FMA internally for error-free splits to prove 0.5 ULP rounding. Outer geospatial formulas do not benefit meaningfully from FMA, and forcing unfused avoids Rust `f64::mul_add` calling `libm` `fma()` on baseline `x86_64` (no `+fma`), avoids `GOAMD64=v1` `runtime.x86HasFMA` branches, keeps Rust code readable, and matches MySQL / Boost.Geometry's unfused formulas.
+**Rationale:** Elementary math (`crmath` / `crmath-core`) requires explicit FMA internally for error-free splits to prove 0.5 ULP rounding. Outer geospatial formulas do not benefit meaningfully from FMA, and forcing unfused avoids Rust `f64::mul_add` calling `libm` `fma()` on baseline `x86_64` (no `+fma`), avoids `GOAMD64=v1` `runtime.x86HasFMA` branches, keeps Rust code readable, and matches Boost.Geometry's unfused formulas (used by MySQL).
 
 ## 3. Binary64 Constants (Pinned IEEE 754 Bit Patterns)
 
-Constants follow MySQL 9.7 / Boost.Geometry 1.77 and are pinned by exact IEEE 754 bit pattern so Go and Rust agree on every bit:
+Constants follow Boost.Geometry 1.77 (used by MySQL) and public EPSG/OGC SRS definitions, pinned by exact IEEE 754 bit pattern so Go, Rust, and C agree on every bit (no MySQL source code is used):
 
 | Constant | Value / Formula | IEEE 754 Hex Bits |
 | --- | --- | --- |
@@ -39,7 +39,7 @@ Constants follow MySQL 9.7 / Boost.Geometry 1.77 and are pinned by exact IEEE 75
 
 - **`ST_Distance_Sphere` on SRID 0:** converts degrees via `(deg * Pi) / 180.0` and defaults to `DefaultRadiusSRID0` (`6370986.0` m).
 - **`ST_Distance_Sphere` on SRID 4326 (WGS 84):** converts degrees via `deg * DegToRad4326` and defaults to `DefaultRadiusWGS84` (`(2*a + b) / 3 = 6371008.771415059` m).
-- **`ST_Distance` on geographic SRS (Boost.Geometry 1.77 geographic strategy):** converts angular coordinates via `coord * degToRad` (for SRID 4326, `DegToRad4326`), then:
+- **`ST_Distance` on geographic SRS (ported from Boost.Geometry 1.77, used by MySQL):** converts angular coordinates via `coord * degToRad` (for SRID 4326, `DegToRad4326`), then:
   1. Checks Boost's Order-1 meridian-arc path (`meridian_inverse<double, 1>`): normalizes `diff = lon2 - lon1` into `(-Pi, Pi]`, orders `loLat <= hiLat`, and uses `meridianArc(lat) = (a / (1 + n)) * (lat + (-1.5 * n) * sin(2 * lat))` with `n = f / (2 - f)` when `fpEquals(diff, 0)` (or opposite poles `loLat ≈ -Pi/2 && hiLat ≈ Pi/2`) or `fpEquals(|diff|, Pi)`.
   2. Checks Boost's near-identical guard `fpEquals(lon1, lon2) && fpEquals(lat1, lat2)` (where `fpEquals(a, b)` is `|a - b| <= 2^-52 * max(|a|, |b|, 1.0)`), returning `0.0` instead of `acos(1 - eps)` cancellation noise (~13.5 cm on 1–2 ULP pairs).
   3. Evaluates Boost.Geometry 1.77's `acos` Andoyer formulation (`cosD = sinLat1*sinLat2 + (cosLat1*cosLat2)*cosDLon`, `d = acos(clamp(cosD, -1, 1))`, `H = (d + 3*sin(d))/(1 - cosD)` when `1 - cosD > 2^-52` else `0`, `G = (d - 3*sin(d))/(1 + cosD)` when `1 + cosD > 2^-52` else `0`, `dd = -(f/4)*(H*K + G*L)`, `res = a*(d + dd)`).

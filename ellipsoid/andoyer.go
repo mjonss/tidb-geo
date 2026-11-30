@@ -1,11 +1,13 @@
 // Package ellipsoid implements deterministic, bit-identical ellipsoidal
-// distance (Boost.Geometry / MySQL Andoyer + Order-1 meridian formulation) and
-// spherical forward azimuth kernels backed by correctly rounded math (crmath)
-// and unfused IEEE 754 binary64 arithmetic.
+// distance (Andoyer + Order-1 meridian formulation) and spherical forward
+// azimuth kernels backed by correctly rounded math (crmath) and unfused
+// IEEE 754 binary64 arithmetic.
 //
-// The geographic distance control flow, epsilon guard, and Order-1 meridian
-// arc formulation follow Boost.Geometry 1.77 (Boost Software License 1.0; see
-// NOTICE and THIRD_PARTY_LICENSES).
+// Parts of the geographic distance implementation (dispatch, Order-1 meridian
+// arc, Andoyer edge-case guards, and scaled-epsilon equality check) are ported
+// from Boost.Geometry 1.77 (Boost Software License 1.0), which MySQL uses for
+// geographic spatial functions. No MySQL (GPLv2) source code is used. See
+// NOTICE and THIRD_PARTY_LICENSES.
 package ellipsoid
 
 import (
@@ -36,7 +38,7 @@ type Params struct {
 }
 
 // NewParams constructs ellipsoid Params from semi-major axis a (meters) and
-// inverse flattening invF using Boost.Geometry / MySQL's exact formulas:
+// inverse flattening invF using Boost.Geometry's formulas:
 // b = a * (1 - 1/invF) and f = (a - b) / a.
 func NewParams(a, invF float64) Params {
 	b := float64(a * (1.0 - 1.0/invF))
@@ -44,8 +46,8 @@ func NewParams(a, invF float64) Params {
 	return Params{A: a, B: b, F: f}
 }
 
-// WGS84 is the WGS 84 reference ellipsoid (EPSG:4326) with Boost.Geometry /
-// MySQL's exact derived B and F = (A - B) / A:
+// WGS84 is the WGS 84 reference ellipsoid (EPSG:4326) with Boost.Geometry's
+// derived B and F = (A - B) / A:
 // A = 6378137.0 m, B = 6356752.314245179 m, F = 0.0033528106647475126.
 var WGS84 = Params{
 	A: 0x1.854a640000000p+22,

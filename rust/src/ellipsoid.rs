@@ -1,10 +1,11 @@
-//! Deterministic ellipsoidal distance (Boost.Geometry / MySQL Andoyer +
-//! Order-1 meridian formulation) and spherical forward azimuth backed by
-//! CORE-MATH.
+//! Deterministic ellipsoidal distance (Andoyer + Order-1 meridian formulation)
+//! and spherical forward azimuth backed by CORE-MATH.
 //!
-//! The geographic distance control flow, epsilon guard, and Order-1 meridian
-//! arc formulation follow Boost.Geometry 1.77 (Boost Software License 1.0; see
-//! `../../NOTICE` and `../../THIRD_PARTY_LICENSES`).
+//! Parts of the geographic distance implementation (dispatch, Order-1 meridian
+//! arc, Andoyer edge-case guards, and scaled-epsilon equality check) are ported
+//! from Boost.Geometry 1.77 (Boost Software License 1.0), which MySQL uses for
+//! geographic spatial functions. No MySQL (GPLv2) source code is used. See
+//! `../../NOTICE` and `../../THIRD_PARTY_LICENSES`.
 
 /// Correctly rounded binary64 value of `pi`.
 pub const PI: f64 = f64::from_bits(0x4009_21fb_5444_2d18);
@@ -28,7 +29,7 @@ pub struct Params {
 
 impl Params {
     /// Constructs ellipsoid `Params` from semi-major axis `a` (meters) and
-    /// inverse flattening `inv_f` using Boost.Geometry / MySQL's exact formulas:
+    /// inverse flattening `inv_f` using Boost.Geometry's formulas:
     /// `b = a * (1 - 1/inv_f)` and `f = (a - b) / a`.
     pub fn new(a: f64, inv_f: f64) -> Self {
         let b = a * (1.0 - (1.0 / inv_f));
@@ -37,8 +38,8 @@ impl Params {
     }
 }
 
-/// WGS 84 reference ellipsoid (EPSG:4326) with Boost.Geometry / MySQL's exact
-/// derived `b` and `f = (a - b) / a`:
+/// WGS 84 reference ellipsoid (EPSG:4326) with Boost.Geometry's derived `b` and
+/// `f = (a - b) / a`:
 /// `a = 6378137.0 m`, `b = 6356752.314245179 m`, `f = 0.0033528106647475126`.
 pub const WGS84: Params = Params {
     a: f64::from_bits(0x4158_54a6_4000_0000),
@@ -274,10 +275,10 @@ pub fn azimuth_deg(lon1_deg: f64, lat1_deg: f64, lon2_deg: f64, lat2_deg: f64) -
 /// Accumulates segment lengths using Neumaier compensated summation (two-word
 /// binary64, ~106-bit effective precision) with unfused IEEE 754 arithmetic.
 ///
-/// Boost.Geometry's `length` promotes `double` coordinates to `long double`
-/// during accumulation (80-bit on Linux x86_64, 128-bit on Linux aarch64,
-/// 64-bit on macOS arm64). Neumaier summation guarantees deterministic
-/// bit-identity across all CPUs, OSes, and languages while matching MySQL /
+/// Boost.Geometry's `length` (used by MySQL) promotes `double` coordinates to
+/// `long double` during accumulation (80-bit on Linux x86_64, 128-bit on Linux
+/// aarch64, 64-bit on macOS arm64). Neumaier summation guarantees deterministic
+/// bit-identity across all CPUs, OSes, and languages while matching
 /// Boost.Geometry within 0-1 ULP even on mixed-scale paths.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LengthAcc {

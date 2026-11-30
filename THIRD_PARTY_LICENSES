@@ -11,8 +11,10 @@ compatible with Apache-2.0.
 1. Boost.Geometry (Boost 1.77.0) — Boost Software License, Version 1.0 (BSL-1.0)
 --------------------------------------------------------------------------------
 
-Applies to the Boost.Geometry-derived geographic distance control flow, Order-1
-meridian arc, Andoyer edge-case guards, and scaled-epsilon equality check in:
+Applies to the parts of Boost.Geometry 1.77's geographic distance
+implementation (used by MySQL) ported to Go and Rust (geographic distance
+dispatch, Order-1 meridian arc, Andoyer edge-case guards, and scaled-epsilon
+equality check; no MySQL GPLv2 code is used) in:
   - ellipsoid/andoyer.go
   - rust/src/ellipsoid.rs
 

@@ -8,13 +8,15 @@ following third-party open-source projects (see THIRD_PARTY_LICENSES for full
 license texts):
 
 1. Boost.Geometry (Boost 1.77.0) — Boost Software License, Version 1.0 (BSL-1.0)
-   The geographic distance dispatch, Order-1 meridian arc formulation, Andoyer
-   inverse edge-case guards, and floating-point equality tolerance in
-   ellipsoid/andoyer.go and rust/src/ellipsoid.rs follow Boost.Geometry 1.77
-   (boost/geometry/strategies/geographic/distance.hpp,
-   boost/geometry/formulas/andoyer_inverse.hpp,
-   boost/geometry/formulas/meridian_inverse.hpp, and
-   boost/geometry/util/math.hpp).
+   Parts of Boost.Geometry 1.77's geographic distance implementation (which
+   MySQL uses for geographic ST_Distance / ST_Length) were ported to Go and
+   Rust in ellipsoid/andoyer.go and rust/src/ellipsoid.rs, specifically the
+   geographic distance dispatch, Order-1 meridian arc formulation, Andoyer
+   inverse edge-case guards, and scaled-epsilon equality check from:
+   - boost/geometry/strategies/geographic/distance.hpp
+   - boost/geometry/formulas/andoyer_inverse.hpp
+   - boost/geometry/formulas/meridian_inverse.hpp
+   - boost/geometry/util/math.hpp
    Copyright (c) 2007-2016 Barend Gehrels, Amsterdam, the Netherlands.
    Copyright (c) 2014-2020 Oracle and/or its affiliates.
    Copyright (c) 2018 Adam Wulkiewicz, Lodz, Poland.

@@ -6,11 +6,11 @@ import "math"
 // (two-word binary64, ~106-bit effective precision) with unfused IEEE 754
 // arithmetic.
 //
-// Boost.Geometry's length algorithm promotes double coordinates to long double
-// during accumulation (80-bit on Linux x86_64, 128-bit on Linux aarch64, 64-bit
-// on macOS arm64). Neumaier summation keeps deterministic bit-identity across
-// all CPUs, OSes, and languages while matching MySQL / Boost.Geometry within
-// 0-1 ULP even on mixed-scale paths where naive double summation loses
+// Boost.Geometry's length algorithm (used by MySQL) promotes double coordinates
+// to long double during accumulation (80-bit on Linux x86_64, 128-bit on Linux
+// aarch64, 64-bit on macOS arm64). Neumaier summation keeps deterministic
+// bit-identity across all CPUs, OSes, and languages while matching Boost.Geometry
+// within 0-1 ULP even on mixed-scale paths where naive double summation loses
 // precision.
 type LengthAcc struct {
 	sum  float64
